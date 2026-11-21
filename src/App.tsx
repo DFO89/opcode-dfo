@@ -80,7 +80,7 @@ function AppContent() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [toggleSidebar]);
-  const { goBack, canGoBack, backTitle, goForward, canGoForward, forwardTitle } = useTabContext();
+  const { goBack, canGoBack, backTitle, goForward, canGoForward, forwardTitle, goToChats } = useTabContext();
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
   const goForwardRef = useRef(goForward);
@@ -499,6 +499,10 @@ function AppContent() {
         {sidebarOpen && (
           <Sidebar
             activeTabType={view === "tabs" ? activeTab?.type : undefined}
+            onChatsClick={() => {
+              if (view !== "tabs") setView("tabs");
+              goToChats();
+            }}
             onAgentsClick={() => createAgentsTab()}
             onUsageClick={() => createUsageTab()}
             onSettingsClick={() => createSettingsTab()}

@@ -2,6 +2,7 @@ import React, { createContext, useState, useContext, useCallback, useEffect, use
 import { TabPersistenceService } from '@/services/tabPersistence';
 import { SessionPersistenceService } from '@/services/sessionPersistence';
 import { api } from '@/lib/api';
+import { getDefaultProjectPath } from '@/lib/dfoHome';
 import { buildProjectPathIndex, resolveRestoredProjectPath } from '@/lib/projectPaths';
 
 export interface Tab {
@@ -63,6 +64,8 @@ interface TabContextType {
   goForward: () => void;
   /** Drop a chat from the navigation history (e.g. after it was deleted) */
   forgetSessionInHistory: (sessionId: string) => void;
+  /** Open the chat list (home page) for the current chat's project, else the last shown one, else ClaudeVault */
+  goToChats: () => void;
 }
 
 const TabContext = createContext<TabContextType | undefined>(undefined);
@@ -493,6 +496,49 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nav, tabs]);
 
+  // DFO fork: sidebar "Chats" button. Shows the all-sessions list for the
+  // project of the chat you're in (or the last list shown, or ClaudeVault).
+  // Reuses an open projects tab; navigation history records it like any click.
+  const goToChats = useCallback(() => {
+    const active = activeTabId ? tabs.find(t => t.id === activeTabId) : undefined;
+    const chatProjectPath =
+      active?.type === 'chat'
+        ? active.initialProjectPath || active.sessionData?.project_path
+        : undefined;
+    const existingHome =
+      (active?.type === 'projects' ? active : undefined) || tabs.find(t => t.type === 'projects');
+
+    const show = (projectPath: string | undefined) => {
+      if (existingHome) {
+        setTabs(prev => prev.map(t => (
+          t.id === existingHome.id
+            ? {
+                ...t,
+                initialProjectPath: projectPath ?? t.initialProjectPath,
+                homeRequest: Date.now(),
+                updatedAt: new Date(),
+              }
+            : t
+        )));
+        setActiveTabId(existingHome.id);
+        return;
+      }
+      if (tabs.length >= MAX_TABS) return;
+      const created = createHomeTab(tabs.length, projectPath);
+      setTabs(prev => [...prev, { ...created, order: prev.length }]);
+      setActiveTabId(created.id);
+    };
+
+    if (chatProjectPath || existingHome?.initialProjectPath) {
+      show(chatProjectPath || existingHome?.initialProjectPath);
+      return;
+    }
+    getDefaultProjectPath()
+      .then(path => show(path ?? undefined))
+      .catch(() => show(undefined));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs, activeTabId]);
+
   const forgetSessionInHistory = useCallback((sessionId: string) => {
     setNav(prev => filterNav(prev, e => e.sessionId !== sessionId));
   }, []);
@@ -602,7 +648,8 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     canGoForward: forwardTarget !== null,
     forwardTitle: forwardTarget ? forwardTarget.entry.title : null,
     goForward,
-    forgetSessionInHistory
+    forgetSessionInHistory,
+    goToChats
   };
 
   return (

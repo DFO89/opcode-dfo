@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, BarChart3, Settings, FileText, Network, Info } from 'lucide-react';
+import { Bot, BarChart3, Settings, FileText, Network, Info, MessagesSquare } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 // DFO fork: left sidebar holding the actions that used to live in the title bar.
@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils';
 interface SidebarProps {
   /** Type of the active tab, used to highlight the matching item */
   activeTabType?: string;
+  /** Open the all-sessions list (home page) */
+  onChatsClick: () => void;
   onAgentsClick: () => void;
   onUsageClick: () => void;
   onSettingsClick: () => void;
@@ -17,6 +19,7 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTabType,
+  onChatsClick,
   onAgentsClick,
   onUsageClick,
   onSettingsClick,
@@ -25,6 +28,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onInfoClick,
 }) => {
   const items: { label: string; icon: React.ElementType; onClick: () => void; tab?: string }[] = [
+    { label: 'Chats', icon: MessagesSquare, onClick: onChatsClick, tab: 'projects' },
     { label: 'Agents', icon: Bot, onClick: onAgentsClick, tab: 'agents' },
     { label: 'Usage Dashboard', icon: BarChart3, onClick: onUsageClick, tab: 'usage' },
     { label: 'Settings', icon: Settings, onClick: onSettingsClick, tab: 'settings' },
