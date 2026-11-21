@@ -262,8 +262,9 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return tab;
       }));
       
-      // DFO fork: always open on the home page (it shows ClaudeVault's chats).
-      // The chat that was open last stays one Forward click away.
+      // DFO fork: smart launch. If a saved chat was the active tab at close,
+      // reopen it (Back goes to the chat list). Otherwise open the chat list,
+      // with the last chat one Forward click away.
       let home = restoredTabs.find(tab => tab.type === 'projects');
       let startTabs = restoredTabs;
       if (home) {
@@ -277,8 +278,14 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const lastTab = startTabs.find(tab => tab.id === savedActiveTabId);
       setTabs(startTabs);
-      setActiveTabId(home.id);
-      if (lastTab && lastTab.id !== home.id) {
+      const reopenChat = !!lastTab && lastTab.type === 'chat' && !!lastTab.sessionData;
+      if (reopenChat && lastTab) {
+        setActiveTabId(lastTab.id);
+        setNav({ entries: [toNavEntry(home), toNavEntry(lastTab)], index: 1 });
+      } else {
+        setActiveTabId(home.id);
+      }
+      if (!reopenChat && lastTab && lastTab.id !== home.id) {
         setNav({ entries: [toNavEntry(home), toNavEntry(lastTab)], index: 0 });
       }
     } else {
