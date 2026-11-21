@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Send,
@@ -12,7 +12,7 @@ import {
   Lightbulb,
   Cpu,
   Rocket,
-  
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import { TooltipProvider, TooltipSimple, Tooltip, TooltipTrigger, TooltipContent
 import { FilePicker } from "./FilePicker";
 import { SlashCommandPicker } from "./SlashCommandPicker";
 import { ImagePreview } from "./ImagePreview";
-import { type FileEntry, type SlashCommand } from "@/lib/api";
+import { api, type FileEntry, type SlashCommand } from "@/lib/api";
 import { isTauriRuntime } from "@/lib/apiAdapter";
 import { isAnyElementVisible } from "@/lib/domVisibility";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -246,6 +246,67 @@ const FloatingPromptInputInner = (
   const [textareaHeight, setTextareaHeight] = useState<number>(48);
   const isIMEComposingRef = useRef(false);
 
+  // DFO fork: the leading slash command or skill shows as a chip instead of raw
+  // text. `prompt` holds only the rest; on send it becomes `${commandChip} ${prompt}`.
+  const [commandChip, setCommandChip] = useState<string | null>(null);
+  const [knownCommands, setKnownCommands] = useState<Set<string>>(new Set());
+  const chipMeasureRef = useRef<HTMLSpanElement>(null);
+  const [chipWidth, setChipWidth] = useState(0);
+
+  // DFO fork: know which `/name` tokens are real commands or skills so a typed
+  // or pasted `/name ` at the start of the prompt can turn into a chip.
+  useEffect(() => {
+    let cancelled = false;
+    api.slashCommandsList(projectPath)
+      .then((cmds) => {
+        if (!cancelled) setKnownCommands(new Set(cmds.map((c) => c.full_command)));
+      })
+      .catch(() => {
+        if (!cancelled) setKnownCommands(new Set());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectPath]);
+
+  // DFO fork: indent the first line of the textarea by the chip's width
+  useLayoutEffect(() => {
+    const el = chipMeasureRef.current;
+    if (!commandChip || !el) {
+      setChipWidth(0);
+      return;
+    }
+    setChipWidth(el.offsetWidth);
+    // Re-measure if the prompt font loads or changes after the chip appears
+    const observer = new ResizeObserver(() => setChipWidth(el.offsetWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [commandChip]);
+
+  const getActiveTextarea = () => (isExpanded ? expandedTextareaRef.current : textareaRef.current);
+
+  const focusActiveTextarea = (pos: number) => {
+    setTimeout(() => {
+      const target = getActiveTextarea();
+      target?.focus();
+      target?.setSelectionRange(pos, pos);
+    }, 0);
+  };
+
+  // DFO fork: Backspace at the very start turns the chip back into plain text
+  const unwrapCommandChip = () => {
+    if (!commandChip) return;
+    const restored = prompt ? `${commandChip} ${prompt}` : commandChip;
+    setCommandChip(null);
+    setPrompt(restored);
+    focusActiveTextarea(commandChip.length);
+  };
+
+  const removeCommandChip = () => {
+    setCommandChip(null);
+    focusActiveTextarea(0);
+  };
+
   // Let the parent (status bar) know which model is selected
   useEffect(() => {
     onModelChange?.(selectedModel);
@@ -462,7 +523,24 @@ const FloatingPromptInputInner = (
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const newValue = e.target.value;
     const newCursorPosition = e.target.selectionStart || 0;
-    
+
+    // DFO fork: a recognized `/name ` typed or pasted at the very start becomes the chip.
+    // Only fires when the text just gained that prefix, so unwrapped text stays plain.
+    if (!commandChip && newValue.length > prompt.length) {
+      const match = newValue.match(/^(\/\S+)\s/);
+      if (match && knownCommands.has(match[1]) && !/^\/\S+\s/.test(prompt)) {
+        const rest = newValue.slice(match[0].length);
+        setCommandChip(match[1]);
+        setPrompt(rest);
+        setShowSlashCommandPicker(false);
+        setSlashCommandQuery("");
+        const pos = Math.max(0, newCursorPosition - match[0].length);
+        setCursorPosition(pos);
+        focusActiveTextarea(pos);
+        return;
+      }
+    }
+
     // Auto-resize textarea based on content
     if (textareaRef.current && !isExpanded) {
       // Reset height to auto to get the actual scrollHeight
@@ -627,7 +705,19 @@ const FloatingPromptInputInner = (
     // Simply insert the command syntax
     const beforeSlash = prompt.substring(0, slashPosition);
     const afterCursor = prompt.substring(cursorPosition);
-    
+
+    // DFO fork: a command picked at the very start of the prompt becomes the chip
+    if (!commandChip && beforeSlash.trim() === '') {
+      const rest = afterCursor.replace(/^\s+/, '');
+      setCommandChip(command.full_command);
+      setPrompt(rest);
+      setShowSlashCommandPicker(false);
+      setSlashCommandQuery("");
+      setCursorPosition(0);
+      focusActiveTextarea(0);
+      return;
+    }
+
     if (command.accepts_arguments) {
       // Insert command with placeholder for arguments
       const newPrompt = `${beforeSlash}${command.full_command} `;
@@ -706,13 +796,25 @@ const FloatingPromptInputInner = (
     return false;
   };
 
+  const handleChipBackspace = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!commandChip || e.key !== 'Backspace' || isIMEInteraction(e)) return false;
+    const el = e.currentTarget;
+    if (el.selectionStart !== 0 || el.selectionEnd !== 0) return false;
+    e.preventDefault();
+    unwrapCommandChip();
+    return true;
+  };
+
   const handleSend = () => {
     if (isIMEInteraction()) {
       return;
     }
 
-    if (prompt.trim() && !disabled) {
-      let finalPrompt = prompt.trim();
+    if ((prompt.trim() || commandChip) && !disabled) {
+      // DFO fork: the chip goes back in front, so the message is exactly `/name <rest>`
+      let finalPrompt = commandChip
+        ? `${commandChip} ${prompt.trim()}`.trim()
+        : prompt.trim();
 
       // Append thinking phrase if not auto mode
       const thinkingMode = THINKING_MODES.find(m => m.id === selectedThinkingMode);
@@ -722,12 +824,15 @@ const FloatingPromptInputInner = (
 
       onSend(finalPrompt, selectedModel);
       setPrompt("");
+      setCommandChip(null);
       setEmbeddedImages([]);
       setTextareaHeight(48); // Reset height after sending
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (handleChipBackspace(e)) return;
+
     if (showFilePicker && e.key === 'Escape') {
       e.preventDefault();
       setShowFilePicker(false);
@@ -860,6 +965,46 @@ const FloatingPromptInputInner = (
 
   const selectedModelData = MODELS.find(m => m.id === selectedModel) || MODELS[0];
 
+  // DFO fork: chip helpers
+  const hasContent = Boolean(prompt.trim() || commandChip);
+  const chipIndent = commandChip && chipWidth ? `${chipWidth + 6}px` : undefined;
+  const chipColor = "var(--dfo-prompt-text, var(--color-foreground))";
+
+  const renderCommandChip = (position: string, measureRef?: React.Ref<HTMLSpanElement>) => (
+    <span
+      ref={measureRef}
+      className={cn(
+        "absolute z-10 inline-flex items-center gap-1 rounded-md pl-1.5 pr-0.5 text-sm font-semibold leading-5 select-none",
+        position
+      )}
+      style={{
+        color: chipColor,
+        border: `1px solid ${chipColor}`,
+        backgroundColor: `color-mix(in srgb, ${chipColor} 18%, transparent)`,
+        fontFamily: "var(--dfo-prompt-font, inherit)"
+      }}
+      title="Loaded command. Backspace at the start, or the x, removes it."
+      onMouseDown={(e) => {
+        // Keep focus in the textarea when clicking the chip body
+        e.preventDefault();
+        getActiveTextarea()?.focus();
+      }}
+    >
+      {commandChip}
+      {!disabled && (
+        <button
+          type="button"
+          aria-label={`Remove ${commandChip}`}
+          className="inline-flex h-4 w-4 items-center justify-center rounded-sm opacity-70 hover:opacity-100"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={removeCommandChip}
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </span>
+  );
+
   return (
     <TooltipProvider>
     <>
@@ -909,22 +1054,30 @@ const FloatingPromptInputInner = (
                 />
               )}
 
+              <div className="relative">
+              {commandChip && renderCommandChip("left-3 top-[7px]")}
               <Textarea
                 ref={expandedTextareaRef}
                 value={prompt}
                 onChange={handleTextChange}
+                onKeyDown={handleChipBackspace}
                 onCompositionStart={handleCompositionStart}
                 onCompositionEnd={handleCompositionEnd}
                 onPaste={handlePaste}
                 placeholder="Type your message..."
                 className="min-h-[200px] resize-none"
-                style={{ fontFamily: "var(--dfo-prompt-font, inherit)", color: "var(--dfo-prompt-text, inherit)" }}
+                style={{
+                  fontFamily: "var(--dfo-prompt-font, inherit)",
+                  color: "var(--dfo-prompt-text, inherit)",
+                  textIndent: chipIndent
+                }}
                 disabled={disabled}
                 onDragEnter={handleDrag}
                 onDragLeave={handleDrag}
                 onDragOver={handleDrag}
                 onDrop={handleDrop}
               />
+              </div>
 
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-4">
@@ -1053,7 +1206,7 @@ const FloatingPromptInputInner = (
                   >
                     <Button
                       onClick={handleSend}
-                      disabled={!prompt.trim() || disabled}
+                      disabled={!hasContent || disabled}
                       size="default"
                       className="min-w-[60px]"
                     >
@@ -1236,6 +1389,7 @@ const FloatingPromptInputInner = (
 
               {/* Prompt Input - Center */}
               <div className="flex-1 relative">
+                {commandChip && renderCommandChip("left-3 top-[9px]", chipMeasureRef)}
                 <Textarea
                   ref={textareaRef}
                   value={prompt}
@@ -1259,7 +1413,8 @@ const FloatingPromptInputInner = (
                     height: `${textareaHeight}px`,
                     overflowY: textareaHeight >= 240 ? 'auto' : 'hidden',
                     fontFamily: "var(--dfo-prompt-font, inherit)",
-                    color: "var(--dfo-prompt-text, inherit)"
+                    color: "var(--dfo-prompt-text, inherit)",
+                    textIndent: chipIndent
                   }}
                 />
 
@@ -1289,12 +1444,12 @@ const FloatingPromptInputInner = (
                     >
                       <Button
                         onClick={isLoading ? onCancel : handleSend}
-                        disabled={isLoading ? false : (!prompt.trim() || disabled)}
-                        variant={isLoading ? "destructive" : prompt.trim() ? "default" : "ghost"}
+                        disabled={isLoading ? false : (!hasContent || disabled)}
+                        variant={isLoading ? "destructive" : hasContent ? "default" : "ghost"}
                         size="icon"
                         className={cn(
                           "h-8 w-8 transition-all",
-                          prompt.trim() && !isLoading && "shadow-sm"
+                          hasContent && !isLoading && "shadow-sm"
                         )}
                       >
                         {isLoading ? (
