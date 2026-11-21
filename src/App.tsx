@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { motion } from "framer-motion";
 import { Bot, FolderCode } from "lucide-react";
 import { api, type Project, type Session, type ClaudeMdFile } from "@/lib/api";
@@ -21,6 +21,7 @@ import { NFOCredits } from "@/components/NFOCredits";
 import { ClaudeBinaryDialog } from "@/components/ClaudeBinaryDialog";
 import { Toast, ToastContainer } from "@/components/ui/toast";
 import { ProjectSettings } from '@/components/ProjectSettings';
+import { Sidebar } from "@/components/Sidebar";
 import { TabManager } from "@/components/TabManager";
 import { TabContent } from "@/components/TabContent";
 import { useTabState } from "@/hooks/useTabState";
@@ -48,7 +49,37 @@ type View =
  */
 function AppContent() {
   const [view, setView] = useState<View>("tabs");
-  const { createClaudeMdTab, createSettingsTab, createUsageTab, createMCPTab, createAgentsTab } = useTabState();
+  const { createClaudeMdTab, createSettingsTab, createUsageTab, createMCPTab, createAgentsTab, activeTab } = useTabState();
+
+  // DFO fork: left sidebar, toggled with Ctrl+` and remembered in localStorage
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("sidebarOpen") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("sidebarOpen", String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && (e.key === "`" || e.code === "Backquote")) {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleSidebar]);
   const { goBack, canGoBack, backTitle, goForward, canGoForward, forwardTitle } = useTabContext();
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
@@ -448,12 +479,7 @@ function AppContent() {
         onForwardClick={view === "tabs" ? goForward : undefined}
         canGoForward={view === "tabs" && canGoForward}
         forwardTitle={forwardTitle}
-        onAgentsClick={() => createAgentsTab()}
-        onUsageClick={() => createUsageTab()}
-        onClaudeClick={() => createClaudeMdTab()}
-        onMCPClick={() => createMCPTab()}
-        onSettingsClick={() => createSettingsTab()}
-        onInfoClick={() => setShowNFO(true)}
+        onToggleSidebar={toggleSidebar}
       />
       
       {/* Topbar - Commented out since navigation moved to titlebar */}
@@ -469,8 +495,21 @@ function AppContent() {
       
       
       {/* Main Content */}
-      <div className="flex-1 overflow-hidden">
-        {renderContent()}
+      <div className="flex-1 flex overflow-hidden">
+        {sidebarOpen && (
+          <Sidebar
+            activeTabType={view === "tabs" ? activeTab?.type : undefined}
+            onAgentsClick={() => createAgentsTab()}
+            onUsageClick={() => createUsageTab()}
+            onSettingsClick={() => createSettingsTab()}
+            onClaudeClick={() => createClaudeMdTab()}
+            onMCPClick={() => createMCPTab()}
+            onInfoClick={() => setShowNFO(true)}
+          />
+        )}
+        <div className="flex-1 min-w-0 overflow-hidden">
+          {renderContent()}
+        </div>
       </div>
       
       {/* NFO Credits Modal */}

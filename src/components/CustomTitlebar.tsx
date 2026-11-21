@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Settings, ArrowLeft, ArrowRight, Bot, BarChart3, FileText, Network, Info, MoreVertical } from 'lucide-react';
+import { ArrowLeft, ArrowRight, PanelLeft } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { TooltipProvider, TooltipSimple } from '@/components/ui/tooltip-modern';
 import { isTauriRuntime } from '@/lib/apiAdapter';
@@ -19,12 +19,8 @@ interface CustomTitlebarProps {
   canGoForward?: boolean;
   /** Name of the place "forward" returns to (tooltip) */
   forwardTitle?: string | null;
-  onSettingsClick?: () => void;
-  onAgentsClick?: () => void;
-  onUsageClick?: () => void;
-  onClaudeClick?: () => void;
-  onMCPClick?: () => void;
-  onInfoClick?: () => void;
+  /** Toggle the left sidebar (DFO fork) */
+  onToggleSidebar?: () => void;
 }
 
 /** Windows-style caption glyphs, drawn at 10px like the native ones. */
@@ -58,17 +54,10 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
   onForwardClick,
   canGoForward = false,
   forwardTitle,
-  onSettingsClick,
-  onAgentsClick,
-  onUsageClick,
-  onClaudeClick,
-  onMCPClick,
-  onInfoClick
+  onToggleSidebar
 }) => {
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [hasWindowControls] = useState(() => isTauriRuntime());
-  const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Track the maximized state so the middle button shows maximize or restore
   useEffect(() => {
@@ -101,17 +90,6 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
       unlisten?.();
     };
   }, [hasWindowControls]);
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsDropdownOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   const handleMinimize = async () => {
     try {
@@ -151,6 +129,23 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
     >
       {/* Left side - Back to the home page / previous view, Forward into the place just left */}
       <div className="flex items-center gap-0.5 pl-2 tauri-no-drag">
+        {/* DFO fork: sidebar toggle */}
+        {onToggleSidebar && (
+          <TooltipSimple content="Toggle sidebar (Ctrl+`)" side="bottom">
+            <motion.button
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSidebar();
+              }}
+              whileTap={{ scale: 0.97 }}
+              transition={{ duration: 0.15 }}
+              aria-label="Toggle sidebar"
+              className="p-2 rounded-md transition-colors tauri-no-drag hover:bg-accent hover:text-accent-foreground"
+            >
+              <PanelLeft size={16} />
+            </motion.button>
+          </TooltipSimple>
+        )}
         {onBackClick && (
           <TooltipSimple
             content={canGoBack ? `Back to ${backTitle || 'previous'} (Alt+Left)` : 'Nothing to go back to'}
@@ -205,116 +200,6 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
 
       {/* Center - empty space is the drag region (double-click maximizes) */}
       <div className="flex-1 min-w-0 h-full" data-tauri-drag-region />
-
-      {/* Right side - Navigation icons with improved spacing */}
-      <div className="flex items-center pr-3 gap-3 tauri-no-drag">
-        {/* Primary actions group */}
-        <div className="flex items-center gap-1">
-          {onAgentsClick && (
-            <TooltipSimple content="Agents" side="bottom">
-              <motion.button
-                onClick={onAgentsClick}
-                whileTap={{ scale: 0.97 }}
-                transition={{ duration: 0.15 }}
-                className="p-2 rounded-md hover:bg-accent hover:text-accent-foreground transition-colors tauri-no-drag"
-              >
-                <Bot size={16} />
-              </motion.button>
-            </TooltipSimple>
-          )}
-          
-          {onUsageClick && (
-            <TooltipSimple content="Usage Dashboard" side="bottom">
-              <motion.button
-                onClick={onUsageClick}
-                whileTap={{ scale: 0.97 }}
-                transition={{ duration: 0.15 }}
-                className="p-2 rounded-md hover:bg-accent hover:text-accent-foreground transition-colors tauri-no-drag"
-              >
-                <BarChart3 size={16} />
-              </motion.button>
-            </TooltipSimple>
-          )}
-        </div>
-
-        {/* Visual separator */}
-        <div className="w-px h-5 bg-border/50" />
-
-        {/* Secondary actions group */}
-        <div className="flex items-center gap-1">
-          {onSettingsClick && (
-            <TooltipSimple content="Settings" side="bottom">
-              <motion.button
-                onClick={onSettingsClick}
-                whileTap={{ scale: 0.97 }}
-                transition={{ duration: 0.15 }}
-                className="p-2 rounded-md hover:bg-accent hover:text-accent-foreground transition-colors tauri-no-drag"
-              >
-                <Settings size={16} />
-              </motion.button>
-            </TooltipSimple>
-          )}
-
-          {/* Dropdown menu for additional options */}
-          <div className="relative" ref={dropdownRef}>
-            <TooltipSimple content="More options" side="bottom">
-              <motion.button
-                onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-                whileTap={{ scale: 0.97 }}
-                transition={{ duration: 0.15 }}
-                className="p-2 rounded-md hover:bg-accent hover:text-accent-foreground transition-colors flex items-center gap-1"
-              >
-                <MoreVertical size={16} />
-              </motion.button>
-            </TooltipSimple>
-
-            {isDropdownOpen && (
-              <div className="absolute right-0 mt-2 w-48 bg-popover border border-border rounded-lg shadow-lg z-[250]">
-                <div className="py-1">
-                  {onClaudeClick && (
-                    <button
-                      onClick={() => {
-                        onClaudeClick();
-                        setIsDropdownOpen(false);
-                      }}
-                      className="w-full px-4 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground transition-colors flex items-center gap-3"
-                    >
-                      <FileText size={14} />
-                      <span>CLAUDE.md</span>
-                    </button>
-                  )}
-                  
-                  {onMCPClick && (
-                    <button
-                      onClick={() => {
-                        onMCPClick();
-                        setIsDropdownOpen(false);
-                      }}
-                      className="w-full px-4 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground transition-colors flex items-center gap-3"
-                    >
-                      <Network size={14} />
-                      <span>MCP Servers</span>
-                    </button>
-                  )}
-                  
-                  {onInfoClick && (
-                    <button
-                      onClick={() => {
-                        onInfoClick();
-                        setIsDropdownOpen(false);
-                      }}
-                      className="w-full px-4 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground transition-colors flex items-center gap-3"
-                    >
-                      <Info size={14} />
-                      <span>About</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
 
       {/* Window controls - Windows style, on the right */}
       {hasWindowControls && (

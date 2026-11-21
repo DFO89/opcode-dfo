@@ -1,0 +1,63 @@
+import React from 'react';
+import { Bot, BarChart3, Settings, FileText, Network, Info } from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+// DFO fork: left sidebar holding the actions that used to live in the title bar.
+
+interface SidebarProps {
+  /** Type of the active tab, used to highlight the matching item */
+  activeTabType?: string;
+  onAgentsClick: () => void;
+  onUsageClick: () => void;
+  onSettingsClick: () => void;
+  onClaudeClick: () => void;
+  onMCPClick: () => void;
+  onInfoClick: () => void;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeTabType,
+  onAgentsClick,
+  onUsageClick,
+  onSettingsClick,
+  onClaudeClick,
+  onMCPClick,
+  onInfoClick,
+}) => {
+  const items: { label: string; icon: React.ElementType; onClick: () => void; tab?: string }[] = [
+    { label: 'Agents', icon: Bot, onClick: onAgentsClick, tab: 'agents' },
+    { label: 'Usage Dashboard', icon: BarChart3, onClick: onUsageClick, tab: 'usage' },
+    { label: 'Settings', icon: Settings, onClick: onSettingsClick, tab: 'settings' },
+    { label: 'CLAUDE.md', icon: FileText, onClick: onClaudeClick, tab: 'claude-md' },
+    { label: 'MCP Servers', icon: Network, onClick: onMCPClick, tab: 'mcp' },
+    { label: 'About', icon: Info, onClick: onInfoClick },
+  ];
+
+  return (
+    <nav
+      aria-label="Sidebar"
+      className="w-[200px] flex-shrink-0 h-full bg-card border-r border-border flex flex-col gap-1 p-2 overflow-y-auto"
+    >
+      {items.map(({ label, icon: Icon, onClick, tab }) => {
+        const active = !!tab && tab === activeTabType;
+        return (
+          <button
+            key={label}
+            type="button"
+            onClick={onClick}
+            aria-current={active ? 'page' : undefined}
+            className={cn(
+              'w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm text-left transition-colors',
+              active
+                ? 'bg-accent text-accent-foreground font-medium'
+                : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+            )}
+          >
+            <Icon size={16} className="flex-shrink-0" />
+            <span className="truncate">{label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+};

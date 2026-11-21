@@ -115,13 +115,7 @@ function AppContent() {
         className="min-h-screen bg-background flex flex-col rounded-xl overflow-hidden shadow-2xl border border-border/20"
       >
         {/* Custom Titlebar */}
-        <CustomTitlebar
-          onSettingsClick={() => {
-            // Open settings tab or modal
-            window.dispatchEvent(new CustomEvent('create-settings-tab'));
-          }}
-          onAgentsClick={() => {}}
-        />
+        <CustomTitlebar />
         
         {/* Tab-based interface */}
         <div className="flex-1 flex flex-col">

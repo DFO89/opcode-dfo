@@ -69,13 +69,16 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, isDr
       transition={{ duration: 0.1 }} // Snappy reorder animation
       className={cn(
         "relative flex items-center gap-2 text-sm cursor-pointer select-none group",
-        "transition-colors duration-100 overflow-hidden border-r border-border/20",
-        "before:absolute before:bottom-0 before:left-0 before:right-0 before:h-0.5 before:transition-colors before:duration-100",
+        "transition-colors duration-100 overflow-hidden",
+        // DFO fork: rounded browser-style tabs; active tab is joined to the content below
+        "rounded-t-lg border border-b-0 mr-0.5 mt-1",
+        "before:absolute before:top-0 before:left-0 before:right-0 before:h-0.5 before:transition-colors before:duration-100",
         isActive
-          ? "bg-card text-card-foreground before:bg-primary"
-          : "bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground before:bg-transparent",
+          ? "bg-card text-card-foreground border-border before:bg-primary z-10"
+          : "bg-transparent text-muted-foreground border-border/30 hover:bg-muted/40 hover:text-foreground before:bg-transparent",
         isDragging && "bg-card border-primary/50 shadow-sm z-50",
-        "min-w-[120px] max-w-[220px] h-8 px-3"
+        "min-w-[120px] max-w-[220px] px-3",
+        isActive ? "h-7 -mb-px" : "h-[27px]"
       )}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
@@ -313,7 +316,7 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
   };
 
   return (
-    <div className={cn("flex items-stretch bg-muted/15 relative border-b border-border/50", className)}>
+    <div className={cn("flex items-stretch bg-muted/15 relative", className)}>
       {/* Left fade gradient */}
       {showLeftScroll && (
         <div className="absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-muted/15 to-transparent pointer-events-none z-10" />
@@ -347,7 +350,8 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
         className="flex-1 flex overflow-x-auto scrollbar-hide"
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
       >
-        <div className="flex items-stretch h-8">
+        {/* DFO fork: border lives here so the active tab can overlap it and join the content */}
+        <div className="flex items-stretch h-8 border-b border-border/50 box-border">
           <Reorder.Group
             axis="x"
             values={tabs}
