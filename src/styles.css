@@ -564,7 +564,8 @@ html.is-macos body {
 
 /* DFO conversation text: separate font and color for Claude's replies and
    your sent messages. Unset variables fall back to the normal theme text. */
-.prose.dfo-assistant-text,
+/* Doubled class beats the later .prose.dark:prose-invert color rule */
+.prose.dfo-assistant-text.dfo-assistant-text,
 .dfo-assistant-text {
   color: var(--dfo-assistant-text, var(--color-foreground));
   font-family: var(--dfo-assistant-font, inherit);
