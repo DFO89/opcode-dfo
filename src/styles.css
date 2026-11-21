@@ -264,11 +264,26 @@ html {
   color-scheme: dark;
 }
 
+/* DFO appearance variables. Defaults live here; ThemeContext overrides them
+   inline on <html> from the saved Appearance settings. */
+:root {
+  --dfo-base-font-size: 16px;
+  --dfo-chat-max-width: 1152px; /* matches the old max-w-6xl chat column */
+  --dfo-message-gap: 16px;
+}
+
+/* Base font size: every rem based size (Tailwind text, spacing) scales with it */
+html {
+  font-size: var(--dfo-base-font-size, 16px);
+}
+
 body {
   background-color: var(--color-background);
   color: var(--color-foreground);
   font-family: var(--font-sans);
 }
+/* Code stays monospace whatever UI font is picked: Tailwind preflight maps
+   code/kbd/samp/pre to --font-mono, and the font picker only changes --font-sans. */
 
 /* Placeholder text styling */
 input::placeholder,

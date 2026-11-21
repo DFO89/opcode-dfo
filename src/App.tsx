@@ -1,10 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { Bot, FolderCode } from "lucide-react";
 import { api, type Project, type Session, type ClaudeMdFile } from "@/lib/api";
 import { initializeWebMode } from "@/lib/apiAdapter";
 import { OutputCacheProvider } from "@/lib/outputCache";
-import { TabProvider } from "@/contexts/TabContext";
+import { TabProvider, useTabContext } from "@/contexts/TabContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
 import { Card } from "@/components/ui/card";
 import { ProjectList } from "@/components/ProjectList";
@@ -49,6 +49,9 @@ type View =
 function AppContent() {
   const [view, setView] = useState<View>("tabs");
   const { createClaudeMdTab, createSettingsTab, createUsageTab, createMCPTab, createAgentsTab } = useTabState();
+  const { goBack, canGoBack, backTitle } = useTabContext();
+  const goBackRef = useRef(goBack);
+  goBackRef.current = goBack;
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -138,6 +141,35 @@ function AppContent() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [view]);
+
+  // Back navigation: Alt+Left and the mouse "back" button return to the
+  // previously active chat/tab/view.
+  useEffect(() => {
+    if (view !== "tabs") return;
+    const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.key !== 'ArrowLeft') return;
+      // On macOS Alt+Left moves by word inside text fields; leave that alone
+      const target = e.target as HTMLElement | null;
+      if (isMac && target && (target.isContentEditable || /^(INPUT|TEXTAREA)$/.test(target.tagName))) return;
+      e.preventDefault();
+      goBackRef.current();
+    };
+    const handleMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        goBackRef.current();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
   }, [view]);
 
   // Listen for Claude not found events
@@ -316,6 +348,7 @@ function AppContent() {
               sessions={sessions}
               projectPath={selectedProject.path}
               onEditClaudeFile={handleEditClaudeFile}
+              onSessionDeleted={(deleted) => setSessions(prev => prev.filter(s => s.id !== deleted.id))}
             />
           );
         }
@@ -379,6 +412,9 @@ function AppContent() {
     <div className="h-screen flex flex-col">
       {/* Custom Titlebar */}
       <CustomTitlebar
+        onBackClick={view === "tabs" ? goBack : undefined}
+        canGoBack={view === "tabs" && canGoBack}
+        backTitle={backTitle}
         onAgentsClick={() => createAgentsTab()}
         onUsageClick={() => createUsageTab()}
         onClaudeClick={() => createClaudeMdTab()}

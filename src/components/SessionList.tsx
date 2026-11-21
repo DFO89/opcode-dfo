@@ -1,12 +1,29 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Clock, MessageSquare } from "lucide-react";
+import { AlertTriangle, Clock, Loader2, MessageSquare, Trash2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
 import { ClaudeMemoriesDropdown } from "@/components/ClaudeMemoriesDropdown";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { useTabContext } from "@/contexts/TabContext";
 import { cn } from "@/lib/utils";
 import { truncateText, getFirstLine } from "@/lib/date-utils";
+import {
+  deleteSessionPermanently,
+  getRunningSessionIds,
+  getSessionDisplayName,
+  SESSION_DELETED_EVENT,
+  type SessionDeletedDetail,
+} from "@/lib/dfoSessions";
 import type { Session, ClaudeMdFile } from "@/lib/api";
 
 interface SessionListProps {
@@ -31,12 +48,26 @@ interface SessionListProps {
    */
   onEditClaudeFile?: (file: ClaudeMdFile) => void;
   /**
+   * Callback after a chat was permanently deleted (remove it from the list)
+   */
+  onSessionDeleted?: (session: Session) => void;
+  /**
    * Optional className for styling
    */
   className?: string;
 }
 
 const ITEMS_PER_PAGE = 12;
+
+const formatSessionDate = (session: Session) =>
+  (session.message_timestamp
+    ? new Date(session.message_timestamp)
+    : new Date(session.created_at * 1000)
+  ).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric'
+  });
 
 /**
  * SessionList component - Displays paginated sessions for a specific project
@@ -54,10 +85,63 @@ export const SessionList: React.FC<SessionListProps> = ({
   projectPath,
   onSessionClick,
   onEditClaudeFile,
+  onSessionDeleted,
   className,
 }) => {
   const [currentPage, setCurrentPage] = useState(1);
-  
+  const { tabs } = useTabContext();
+
+  // Delete confirmation state
+  const [pendingDelete, setPendingDelete] = useState<Session | null>(null);
+  const [pendingIsRunning, setPendingIsRunning] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const isRunningInTabs = (sessionId: string) =>
+    tabs.some(t => t.type === 'chat' && t.sessionId === sessionId && t.status === 'running');
+
+  const openDeleteDialog = async (session: Session) => {
+    setDeleteError(null);
+    setIsDeleting(false);
+    setPendingIsRunning(isRunningInTabs(session.id));
+    setPendingDelete(session);
+    // Also ask the backend, which knows about every Claude process Opcode started
+    const running = await getRunningSessionIds();
+    if (running.has(session.id)) setPendingIsRunning(true);
+  };
+
+  const closeDeleteDialog = () => {
+    if (isDeleting) return;
+    setPendingDelete(null);
+    setDeleteError(null);
+  };
+
+  const confirmDelete = async () => {
+    const session = pendingDelete;
+    if (!session || isDeleting) return;
+    if (pendingIsRunning || isRunningInTabs(session.id)) {
+      setPendingIsRunning(true);
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteSessionPermanently(session.project_id, session.id);
+      const detail: SessionDeletedDetail = { sessionId: session.id, projectId: session.project_id };
+      window.dispatchEvent(new CustomEvent(SESSION_DELETED_EVENT, { detail }));
+      onSessionDeleted?.(session);
+      setPendingDelete(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const pendingName = pendingDelete
+    ? getSessionDisplayName(pendingDelete, 120) || `Chat ${pendingDelete.id.slice(-8)}`
+    : '';
+
   // Calculate pagination
   const totalPages = Math.ceil(sessions.length / ITEMS_PER_PAGE);
   const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
@@ -116,32 +200,42 @@ export const SessionList: React.FC<SessionListProps> = ({
               >
                 <div className="flex flex-col h-full">
                   <div className="flex-1">
-                    {/* Session header */}
-                    <div className="flex items-start justify-between mb-2">
+                    {/* Session header: chat name (renamed or AI title) or date */}
+                    <div className="flex items-start justify-between mb-2 gap-2">
                       <div className="flex items-start gap-1.5 flex-1 min-w-0">
-                        <Clock className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+                        {session.title ? (
+                          <MessageSquare className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+                        ) : (
+                          <Clock className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+                        )}
                         <div className="flex-1 min-w-0">
-                          <p className="text-body-small font-medium">
-                            Session on {session.message_timestamp 
-                              ? new Date(session.message_timestamp).toLocaleDateString('en-US', { 
-                                  month: 'short', 
-                                  day: 'numeric',
-                                  year: 'numeric'
-                                })
-                              : new Date(session.created_at * 1000).toLocaleDateString('en-US', { 
-                                  month: 'short', 
-                                  day: 'numeric',
-                                  year: 'numeric'
-                                })
-                            }
+                          <p
+                            className="text-body-small font-medium truncate"
+                            title={session.title || undefined}
+                          >
+                            {session.title || `Session on ${formatSessionDate(session)}`}
                           </p>
                         </div>
                       </div>
-                      {session.todo_data && (
-                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-caption font-medium bg-primary/10 text-primary">
-                          Todo
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {session.todo_data && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-caption font-medium bg-primary/10 text-primary">
+                            Todo
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openDeleteDialog(session);
+                          }}
+                          className="h-6 w-6 -mr-1 -mt-0.5 flex items-center justify-center rounded-md text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-destructive/15 hover:text-destructive transition-all duration-150"
+                          title="Delete chat"
+                          aria-label="Delete chat"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                     
                     {/* First message preview */}
@@ -161,9 +255,13 @@ export const SessionList: React.FC<SessionListProps> = ({
                     <p className="text-caption text-muted-foreground font-mono">
                       {session.id.slice(-8)}
                     </p>
-                    {session.todo_data && (
+                    {session.title ? (
+                      <p className="text-caption text-muted-foreground">
+                        {formatSessionDate(session)}
+                      </p>
+                    ) : session.todo_data ? (
                       <MessageSquare className="h-3 w-3 text-primary" />
-                    )}
+                    ) : null}
                   </div>
                 </div>
               </Card>
@@ -178,6 +276,58 @@ export const SessionList: React.FC<SessionListProps> = ({
           onPageChange={setCurrentPage}
         />
       </div>
+
+      {/* Delete confirmation: nothing is deleted until DFO clicks the button */}
+      <Dialog open={pendingDelete !== null} onOpenChange={(open) => { if (!open) closeDeleteDialog(); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete this chat?</DialogTitle>
+            <DialogDescription asChild>
+              <div className="space-y-3 pt-1">
+                <p className="text-sm font-medium text-foreground break-words">
+                  "{pendingName}"
+                </p>
+                <p>
+                  This permanently deletes the chat from your computer. It can't be undone, and the
+                  chat will also disappear from <span className="font-mono">claude --resume</span> in
+                  the terminal.
+                </p>
+              </div>
+            </DialogDescription>
+          </DialogHeader>
+
+          {pendingIsRunning && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>This chat is running right now. Stop it before deleting it.</span>
+            </div>
+          )}
+
+          {deleteError && (
+            <div className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive break-words">
+              {deleteError}
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={closeDeleteDialog} disabled={isDeleting}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={confirmDelete}
+              disabled={isDeleting || pendingIsRunning}
+            >
+              {isDeleting ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Trash2 className="mr-2 h-4 w-4" />
+              )}
+              Delete permanently
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </TooltipProvider>
   );
 }; 

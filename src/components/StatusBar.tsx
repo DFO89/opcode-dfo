@@ -278,7 +278,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   return (
     <div
       className={cn(
-        "flex items-center gap-3 px-4 pt-1.5 text-[11px] leading-none text-muted-foreground select-none",
+        "flex items-center gap-3 px-5 pt-1.5 text-[11px] leading-none text-muted-foreground select-none",
         className
       )}
     >

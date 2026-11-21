@@ -94,7 +94,10 @@ function roleOf(message: ClaudeStreamMessage): Role {
     return "visible";
   }
 
-  return "visible";
+  // Result lines and conversation summaries render; other history entry types
+  // (file snapshots and similar bookkeeping) have nothing to show.
+  const type = message.type as string;
+  return type === "result" || type === "summary" ? "visible" : "hidden";
 }
 
 /**

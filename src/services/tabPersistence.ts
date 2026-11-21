@@ -57,8 +57,10 @@ export class TabPersistenceService {
     try {
       // Filter out tabs that shouldn't be persisted
       const persistableTabs = tabs.filter(tab => {
-        // Don't persist tabs with running status (they're likely stale)
-        if (tab.status === 'running') return false;
+        // Don't persist tabs with running status (they're likely stale).
+        // Chat tabs are the exception: they show 'running' while streaming and
+        // are restored as idle, so a busy chat is not lost on restart.
+        if (tab.status === 'running' && tab.type !== 'chat') return false;
         
         // Don't persist create/import agent tabs (they're temporary)
         if (tab.type === 'create-agent' || tab.type === 'import-agent') return false;

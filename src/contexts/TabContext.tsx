@@ -1,4 +1,4 @@
-import React, { createContext, useState, useContext, useCallback, useEffect, useRef } from 'react';
+import React, { createContext, useState, useContext, useCallback, useEffect, useMemo, useRef } from 'react';
 import { TabPersistenceService } from '@/services/tabPersistence';
 import { SessionPersistenceService } from '@/services/sessionPersistence';
 import { api } from '@/lib/api';
@@ -23,6 +23,20 @@ export interface Tab {
   updatedAt: Date;
 }
 
+/**
+ * One place the user has been: a chat (by session id, so it survives the tab
+ * being closed or reused) or a view in a specific tab.
+ */
+export interface NavEntry {
+  key: string;
+  tabId: string;
+  type: Tab['type'];
+  title: string;
+  sessionId?: string;
+  sessionData?: any;
+  initialProjectPath?: string;
+}
+
 interface TabContextType {
   tabs: Tab[];
   activeTabId: string | null;
@@ -34,16 +48,73 @@ interface TabContextType {
   getTabById: (id: string) => Tab | undefined;
   closeAllTabs: () => void;
   getTabsByType: (type: 'chat' | 'agent') => Tab[];
+  /** True when goBack() has somewhere to go */
+  canGoBack: boolean;
+  /** Title of the place goBack() would return to */
+  backTitle: string | null;
+  /** Return to the previously active chat/tab/view */
+  goBack: () => void;
+  /** Drop a chat from the navigation history (e.g. after it was deleted) */
+  forgetSessionInHistory: (sessionId: string) => void;
 }
 
 const TabContext = createContext<TabContextType | undefined>(undefined);
 
 // const STORAGE_KEY = 'opcode_tabs'; // No longer needed - persistence disabled
 const MAX_TABS = 20;
+const MAX_HISTORY = 50;
+
+/** Chats are keyed by session so "back" still works after their tab changed. */
+const getLocationKey = (tab: Tab): string =>
+  tab.type === 'chat' && tab.sessionId ? `chat:${tab.sessionId}` : `tab:${tab.id}:${tab.type}`;
+
+const toNavEntry = (tab: Tab): NavEntry => {
+  const isChat = tab.type === 'chat';
+  return {
+    key: getLocationKey(tab),
+    tabId: tab.id,
+    type: tab.type,
+    title: tab.title,
+    sessionId: isChat ? tab.sessionId : undefined,
+    sessionData: isChat ? tab.sessionData : undefined,
+    initialProjectPath: isChat ? tab.initialProjectPath : undefined,
+  };
+};
+
+/** Session object for a chat whose tab is gone, from the entry or localStorage. */
+const resolveEntrySession = (entry: NavEntry): any | null => {
+  if (entry.sessionData) return entry.sessionData;
+  if (!entry.sessionId) return null;
+  const stored = SessionPersistenceService.loadSession(entry.sessionId);
+  return stored ? SessionPersistenceService.createSessionFromRestoreData(stored) : null;
+};
+
+/** Can this history entry be shown again with the current tabs? */
+const isEntryRestorable = (entry: NavEntry, tabs: Tab[]): boolean => {
+  const tab = tabs.find(t => t.id === entry.tabId);
+  if (tab && getLocationKey(tab) === entry.key) return true;
+  if (entry.type === 'chat' && entry.sessionId) {
+    if (tabs.some(t => t.type === 'chat' && t.sessionId === entry.sessionId)) return true;
+    return tabs.length < MAX_TABS && resolveEntrySession(entry) !== null;
+  }
+  return false;
+};
+
+/** Most recent restorable entry before the current one. */
+const findBackTarget = (history: NavEntry[], tabs: Tab[]): { index: number; entry: NavEntry } | null => {
+  for (let i = history.length - 2; i >= 0; i--) {
+    if (isEntryRestorable(history[i], tabs)) {
+      return { index: i, entry: history[i] };
+    }
+  }
+  return null;
+};
 
 export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  // Navigation history, most recent last. Each place appears once (MRU order).
+  const [history, setHistory] = useState<NavEntry[]>([]);
   const isInitialized = useRef(false);
   const saveTimeoutRef = useRef<NodeJS.Timeout>();
 
@@ -173,6 +244,92 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `tab-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
   };
 
+  // Record navigation: every change of the active place goes on the history.
+  const activeTabForHistory = activeTabId ? tabs.find(tab => tab.id === activeTabId) : undefined;
+  const activeLocationKey = activeTabForHistory ? getLocationKey(activeTabForHistory) : null;
+  useEffect(() => {
+    if (!activeTabForHistory) return;
+    const entry = toNavEntry(activeTabForHistory);
+    setHistory(prev => {
+      const top = prev[prev.length - 1];
+      if (top && top.key === entry.key) {
+        // Same place: just refresh the snapshot (title, session data, tab id)
+        if (
+          top.tabId === entry.tabId &&
+          top.title === entry.title &&
+          top.sessionData === entry.sessionData &&
+          top.initialProjectPath === entry.initialProjectPath
+        ) {
+          return prev;
+        }
+        return [...prev.slice(0, -1), entry];
+      }
+      let base = prev;
+      // A new chat that just got its session id is still the same place
+      if (top && top.tabId === entry.tabId && top.type === 'chat' && !top.sessionId && entry.type === 'chat') {
+        base = prev.slice(0, -1);
+      }
+      const next = [...base.filter(e => e.key !== entry.key), entry];
+      return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeLocationKey,
+    activeTabForHistory?.title,
+    activeTabForHistory?.sessionData,
+    activeTabForHistory?.initialProjectPath,
+  ]);
+
+  const backTarget = useMemo(() => findBackTarget(history, tabs), [history, tabs]);
+
+  const goBack = useCallback(() => {
+    const target = findBackTarget(history, tabs);
+    if (!target) return;
+    const { index, entry } = target;
+
+    let destinationId: string | null = null;
+    const sameTab = tabs.find(t => t.id === entry.tabId);
+    if (sameTab && getLocationKey(sameTab) === entry.key) {
+      destinationId = sameTab.id;
+    } else if (entry.type === 'chat' && entry.sessionId) {
+      const openTab = tabs.find(t => t.type === 'chat' && t.sessionId === entry.sessionId);
+      if (openTab) {
+        destinationId = openTab.id;
+      } else {
+        // The chat's tab was closed or reused: reopen it in a new tab
+        const sessionData = resolveEntrySession(entry);
+        if (sessionData && tabs.length < MAX_TABS) {
+          const now = new Date();
+          const reopened: Tab = {
+            id: generateTabId(),
+            type: 'chat',
+            title: entry.title,
+            sessionId: entry.sessionId,
+            sessionData,
+            initialProjectPath: entry.initialProjectPath || sessionData.project_path,
+            status: 'idle',
+            hasUnsavedChanges: false,
+            order: tabs.length,
+            icon: 'message-square',
+            createdAt: now,
+            updatedAt: now,
+          };
+          setTabs(prev => [...prev, reopened]);
+          destinationId = reopened.id;
+        }
+      }
+    }
+
+    if (!destinationId) return;
+    // Drop the places after the target (browser-style back, no forward)
+    setHistory(prev => prev.slice(0, index + 1));
+    setActiveTabId(destinationId);
+  }, [history, tabs]);
+
+  const forgetSessionInHistory = useCallback((sessionId: string) => {
+    setHistory(prev => prev.filter(e => e.sessionId !== sessionId));
+  }, []);
+
   const addTab = useCallback((tabData: Omit<Tab, 'id' | 'order' | 'createdAt' | 'updatedAt'>): string => {
     if (tabs.length >= MAX_TABS) {
       throw new Error(`Maximum number of tabs (${MAX_TABS}) reached`);
@@ -192,6 +349,8 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [tabs.length]);
 
   const removeTab = useCallback((id: string) => {
+    // Views in a closed tab are gone; chats stay so "back" can reopen them
+    setHistory(prev => prev.filter(e => e.tabId !== id || (e.type === 'chat' && !!e.sessionId)));
     setTabs(prevTabs => {
       const filteredTabs = prevTabs.filter(tab => tab.id !== id);
       
@@ -251,6 +410,7 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeAllTabs = useCallback(() => {
     setTabs([]);
     setActiveTabId(null);
+    setHistory([]);
     TabPersistenceService.clearTabs();
   }, []);
 
@@ -268,7 +428,11 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     reorderTabs,
     getTabById,
     closeAllTabs,
-    getTabsByType
+    getTabsByType,
+    canGoBack: backTarget !== null,
+    backTitle: backTarget ? backTarget.entry.title : null,
+    goBack,
+    forgetSessionInHistory
   };
 
   return (

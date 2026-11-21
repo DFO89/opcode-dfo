@@ -1,10 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Settings, Minus, Square, X, Bot, BarChart3, FileText, Network, Info, MoreVertical } from 'lucide-react';
+import { Settings, ArrowLeft, Bot, BarChart3, FileText, Network, Info, MoreVertical } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { TooltipProvider, TooltipSimple } from '@/components/ui/tooltip-modern';
+import { isTauriRuntime } from '@/lib/apiAdapter';
+import { cn } from '@/lib/utils';
 
 interface CustomTitlebarProps {
+  /** Go back to the previously active chat/tab/view */
+  onBackClick?: () => void;
+  /** Whether there is anywhere to go back to */
+  canGoBack?: boolean;
+  /** Name of the place "back" returns to (tooltip) */
+  backTitle?: string | null;
   onSettingsClick?: () => void;
   onAgentsClick?: () => void;
   onUsageClick?: () => void;
@@ -13,7 +21,34 @@ interface CustomTitlebarProps {
   onInfoClick?: () => void;
 }
 
+/** Windows-style caption glyphs, drawn at 10px like the native ones. */
+const CaptionIcon: React.FC<{ kind: 'minimize' | 'maximize' | 'restore' | 'close' }> = ({ kind }) => (
+  <svg
+    width="10"
+    height="10"
+    viewBox="0 0 10 10"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1"
+    shapeRendering="crispEdges"
+    aria-hidden="true"
+  >
+    {kind === 'minimize' && <path d="M0 5.5h10" />}
+    {kind === 'maximize' && <rect x="0.5" y="0.5" width="9" height="9" />}
+    {kind === 'restore' && (
+      <>
+        <rect x="0.5" y="2.5" width="7" height="7" />
+        <path d="M2.5 2.5V0.5h7v7h-2" />
+      </>
+    )}
+    {kind === 'close' && <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" shapeRendering="geometricPrecision" />}
+  </svg>
+);
+
 export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
+  onBackClick,
+  canGoBack = false,
+  backTitle,
   onSettingsClick,
   onAgentsClick,
   onUsageClick,
@@ -21,9 +56,42 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
   onMCPClick,
   onInfoClick
 }) => {
-  const [isHovered, setIsHovered] = useState(false);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [hasWindowControls] = useState(() => isTauriRuntime());
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  // Track the maximized state so the middle button shows maximize or restore
+  useEffect(() => {
+    if (!hasWindowControls) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    try {
+      const appWindow = getCurrentWindow();
+      const sync = () => {
+        appWindow
+          .isMaximized()
+          .then((maximized) => {
+            if (!disposed) setIsMaximized(maximized);
+          })
+          .catch(() => {});
+      };
+      sync();
+      appWindow
+        .onResized(() => sync())
+        .then((fn) => {
+          if (disposed) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {});
+    } catch (error) {
+      console.error('Failed to track window state:', error);
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [hasWindowControls]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -49,14 +117,8 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
   const handleMaximize = async () => {
     try {
       const window = getCurrentWindow();
-      const isMaximized = await window.isMaximized();
-      if (isMaximized) {
-        await window.unmaximize();
-        console.log('Window unmaximized successfully');
-      } else {
-        await window.maximize();
-        console.log('Window maximized successfully');
-      }
+      await window.toggleMaximize();
+      setIsMaximized(await window.isMaximized());
     } catch (error) {
       console.error('Failed to maximize/unmaximize window:', error);
     }
@@ -74,69 +136,44 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
 
   return (
     <TooltipProvider>
-    <div 
-      className="relative z-[200] h-11 bg-background/95 backdrop-blur-sm flex items-center justify-between select-none border-b border-border/50 tauri-drag"
+    <div
+      className="relative z-[200] h-11 bg-background/95 backdrop-blur-sm flex items-stretch select-none border-b border-border/50 tauri-drag"
       data-tauri-drag-region
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
     >
-      {/* Left side - macOS Traffic Light buttons */}
-      <div className="flex items-center space-x-2 pl-5">
-        <div className="flex items-center space-x-2">
-          {/* Close button */}
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              handleClose();
-            }}
-            className="group relative w-3 h-3 rounded-full bg-red-500 hover:bg-red-600 transition-all duration-200 flex items-center justify-center tauri-no-drag"
-            title="Close"
+      {/* Left side - Back to the previous chat/tab/view */}
+      <div className="flex items-center pl-2 tauri-no-drag">
+        {onBackClick && (
+          <TooltipSimple
+            content={canGoBack ? `Back to ${backTitle || 'previous'} (Alt+Left)` : 'Nothing to go back to'}
+            side="bottom"
           >
-            {isHovered && (
-              <X size={8} className="text-red-900 opacity-60 group-hover:opacity-100" />
-            )}
-          </button>
-
-          {/* Minimize button */}
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              handleMinimize();
-            }}
-            className="group relative w-3 h-3 rounded-full bg-yellow-500 hover:bg-yellow-600 transition-all duration-200 flex items-center justify-center tauri-no-drag"
-            title="Minimize"
-          >
-            {isHovered && (
-              <Minus size={8} className="text-yellow-900 opacity-60 group-hover:opacity-100" />
-            )}
-          </button>
-
-          {/* Maximize button */}
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              handleMaximize();
-            }}
-            className="group relative w-3 h-3 rounded-full bg-green-500 hover:bg-green-600 transition-all duration-200 flex items-center justify-center tauri-no-drag"
-            title="Maximize"
-          >
-            {isHovered && (
-              <Square size={6} className="text-green-900 opacity-60 group-hover:opacity-100" />
-            )}
-          </button>
-        </div>
+            <motion.button
+              onClick={(e) => {
+                e.stopPropagation();
+                if (canGoBack) onBackClick();
+              }}
+              whileTap={canGoBack ? { scale: 0.97 } : undefined}
+              transition={{ duration: 0.15 }}
+              aria-disabled={!canGoBack}
+              aria-label="Back"
+              className={cn(
+                "p-2 rounded-md transition-colors tauri-no-drag",
+                canGoBack
+                  ? "hover:bg-accent hover:text-accent-foreground"
+                  : "opacity-40 cursor-default"
+              )}
+            >
+              <ArrowLeft size={16} />
+            </motion.button>
+          </TooltipSimple>
+        )}
       </div>
 
-      {/* Center - Title (hidden) */}
-      {/* <div 
-        className="absolute left-1/2 top-1/2 transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-        data-tauri-drag-region
-      >
-        <span className="text-sm font-medium text-foreground/80">{title}</span>
-      </div> */}
+      {/* Center - empty space is the drag region (double-click maximizes) */}
+      <div className="flex-1 min-w-0 h-full" data-tauri-drag-region />
 
       {/* Right side - Navigation icons with improved spacing */}
-      <div className="flex items-center pr-5 gap-3 tauri-no-drag">
+      <div className="flex items-center pr-3 gap-3 tauri-no-drag">
         {/* Primary actions group */}
         <div className="flex items-center gap-1">
           {onAgentsClick && (
@@ -244,6 +281,48 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Window controls - Windows style, on the right */}
+      {hasWindowControls && (
+        <div className="flex items-stretch tauri-no-drag">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleMinimize();
+            }}
+            className="w-[46px] flex items-center justify-center text-foreground/80 hover:bg-foreground/10 hover:text-foreground active:bg-foreground/15 transition-colors duration-100 tauri-no-drag"
+            title="Minimize"
+            aria-label="Minimize"
+          >
+            <CaptionIcon kind="minimize" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleMaximize();
+            }}
+            className="w-[46px] flex items-center justify-center text-foreground/80 hover:bg-foreground/10 hover:text-foreground active:bg-foreground/15 transition-colors duration-100 tauri-no-drag"
+            title={isMaximized ? 'Restore Down' : 'Maximize'}
+            aria-label={isMaximized ? 'Restore Down' : 'Maximize'}
+          >
+            <CaptionIcon kind={isMaximized ? 'restore' : 'maximize'} />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleClose();
+            }}
+            className="w-[46px] flex items-center justify-center text-foreground/80 hover:bg-[#c42b1c] hover:text-white active:bg-[#c42b1c]/80 active:text-white transition-colors duration-100 tauri-no-drag"
+            title="Close"
+            aria-label="Close"
+          >
+            <CaptionIcon kind="close" />
+          </button>
+        </div>
+      )}
     </div>
     </TooltipProvider>
   );
