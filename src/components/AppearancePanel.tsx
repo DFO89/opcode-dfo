@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, Pencil, RotateCcw, Trash2 } from "lucide-react";
-import { api } from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -51,10 +50,6 @@ const MODES: { id: ThemeMode; label: string }[] = [
   { id: "light", label: "Light" },
   { id: "custom", label: "Custom" },
 ];
-
-/** Voice speed is shown as a multiplier. 1x is the original Piper length_scale of 0.4. */
-const BASE_LENGTH_SCALE = 0.4;
-const VOICE_SPEED_RANGE = { min: 0.75, max: 2 };
 
 const sameColors = (a: CustomThemeColors, b: CustomThemeColors) =>
   CUSTOM_COLOR_KEYS.every((k) => toHexColor(a[k]) === toHexColor(b[k]));
@@ -328,41 +323,6 @@ export const AppearancePanel: React.FC = () => {
     setRenamingId(null);
   };
 
-  // Voice speed (multiplier shown, length_scale saved for the Stop hook)
-  const [voiceSpeed, setVoiceSpeed] = useState(1);
-  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
-  const voiceSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .getVoiceLengthScale()
-      .then((scale) => {
-        if (cancelled || !(scale > 0)) return;
-        const mult = BASE_LENGTH_SCALE / scale;
-        setVoiceSpeed(
-          Math.min(VOICE_SPEED_RANGE.max, Math.max(VOICE_SPEED_RANGE.min, Math.round(mult * 20) / 20))
-        );
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      if (voiceSaveTimer.current) clearTimeout(voiceSaveTimer.current);
-    };
-  }, []);
-
-  const changeVoiceSpeed = (mult: number) => {
-    setVoiceSpeed(mult);
-    setVoiceStatus(null);
-    if (voiceSaveTimer.current) clearTimeout(voiceSaveTimer.current);
-    voiceSaveTimer.current = setTimeout(() => {
-      api
-        .setVoiceLengthScale(BASE_LENGTH_SCALE / mult)
-        .then(() => setVoiceStatus("Saved. Applies to the next spoken reply."))
-        .catch((e) => setVoiceStatus(`Could not save: ${e}`));
-    }, 300);
-  };
-
   const [fontDraft, setFontDraft] = useState(appearance.fontFamily);
   useEffect(() => setFontDraft(appearance.fontFamily), [appearance.fontFamily]);
 
@@ -625,21 +585,6 @@ export const AppearancePanel: React.FC = () => {
           range={FONT_SIZE_RANGE}
           onChange={(v) => setAppearance({ fontSize: v })}
         />
-      </Card>
-
-      {/* Voice */}
-      <Card className="p-6 space-y-3">
-        <h3 className="text-heading-4">Voice</h3>
-        <SliderRow
-          label="Voice speed"
-          hint="How fast replies are read aloud when Conversation Mode is on. 1x is the current speed"
-          value={voiceSpeed}
-          range={VOICE_SPEED_RANGE}
-          step={0.05}
-          unit="x"
-          onChange={changeVoiceSpeed}
-        />
-        {voiceStatus && <p className="text-caption text-muted-foreground">{voiceStatus}</p>}
       </Card>
 
       {/* Conversation text: separate font and color for typing, sent, and replies */}
