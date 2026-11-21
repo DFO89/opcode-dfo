@@ -242,6 +242,8 @@ export const SlashCommandPicker: React.FC<SlashCommandPickerProps> = ({
     let key: string;
     if (cmd.scope === "user") {
       key = cmd.namespace ? `User Commands: ${cmd.namespace}` : "User Commands";
+    } else if (cmd.scope === "skill") {
+      key = "Skills"; // DFO fork
     } else if (cmd.scope === "project") {
       key = cmd.namespace ? `Project Commands: ${cmd.namespace}` : "Project Commands";
     } else {

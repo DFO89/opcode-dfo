@@ -82,6 +82,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const [projectPath] = useState(initialProjectPath || session?.project_path || "");
   const [messages, setMessages] = useState<ClaudeStreamMessage[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  // DFO fork: stall notice. Time of the last stream message, and seconds of silence once past 30s.
+  const lastStreamAtRef = useRef<number>(Date.now());
+  const [stallSeconds, setStallSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [rawJsonlOutput, setRawJsonlOutput] = useState<string[]>([]);
   const [copyPopoverOpen, setCopyPopoverOpen] = useState(false);
@@ -627,6 +630,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
             }
             
             console.log('[ClaudeCodeSession] handleStreamMessage - message type:', message.type);
+            lastStreamAtRef.current = Date.now(); // DFO fork: reset stall timer
 
             // Store raw JSONL
             setRawJsonlOutput((prev) => [...prev, rawPayload]);
@@ -1004,6 +1008,20 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     sessionMetrics.current.checkpointCount += 1;
   };
 
+  // DFO fork: while a prompt runs, watch for 30s+ of silence on the stream
+  useEffect(() => {
+    if (!isLoading) {
+      setStallSeconds(0);
+      return;
+    }
+    lastStreamAtRef.current = Date.now();
+    const timer = setInterval(() => {
+      const idle = Math.floor((Date.now() - lastStreamAtRef.current) / 1000);
+      setStallSeconds(idle >= 30 ? idle : 0);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isLoading]);
+
   const handleCancelExecution = async () => {
     if (!claudeSessionId || !isLoading) return;
     
@@ -1307,7 +1325,17 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           transition={{ duration: 0.15 }}
           className="flex items-center justify-center py-4 mb-20"
         >
-          <div className="rotating-symbol text-primary" />
+          <div className="flex flex-col items-center gap-2">
+            <div className="rotating-symbol text-primary" />
+            {stallSeconds >= 30 && (
+              <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                <span>No response for {stallSeconds}s. Claude may be retrying the connection.</span>
+                <Button variant="outline" size="sm" onClick={handleCancelExecution}>
+                  Stop
+                </Button>
+              </div>
+            )}
+          </div>
         </motion.div>
       )}
 

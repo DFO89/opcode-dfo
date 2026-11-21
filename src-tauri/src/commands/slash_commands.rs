@@ -244,6 +244,88 @@ fn create_default_commands() -> Vec<SlashCommand> {
     ]
 }
 
+/// DFO fork: read name/description from a SKILL.md frontmatter, tolerating bad YAML
+fn parse_skill_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+    let content = content.trim_start_matches('\u{feff}');
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.is_empty() || lines[0].trim() != "---" {
+        return (None, None);
+    }
+    let end = match lines.iter().enumerate().skip(1).find(|(_, l)| l.trim() == "---") {
+        Some((i, _)) => i,
+        None => return (None, None),
+    };
+    let fm = lines[1..end].join("\n");
+
+    let clean = |v: Option<&serde_yaml::Value>| {
+        v.and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(&fm) {
+        if val.is_mapping() {
+            return (clean(val.get("name")), clean(val.get("description")));
+        }
+    }
+
+    // Fallback: simple "key: value" line scan for frontmatter that is not valid YAML
+    let find = |key: &str| {
+        lines[1..end].iter().find_map(|l| {
+            l.strip_prefix(&format!("{key}:"))
+                .map(|v| v.trim().trim_matches('"').trim_matches('\'').to_string())
+                .filter(|v| !v.is_empty())
+        })
+    };
+    (find("name"), find("description"))
+}
+
+/// DFO fork: scan a skills directory (`<dir>/<name>/SKILL.md`) into slash command entries
+fn load_skills_from_dir(skills_dir: &Path) -> Vec<SlashCommand> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(skills_dir) {
+        Ok(e) => e,
+        Err(_) => return out,
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let skill_file = dir.join("SKILL.md");
+        if !dir.is_dir() || !skill_file.is_file() {
+            continue;
+        }
+        let folder = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if folder.is_empty() || folder.starts_with('.') {
+            continue;
+        }
+        let content = match fs::read_to_string(&skill_file) {
+            Ok(c) => c,
+            Err(e) => {
+                debug!("Failed to read skill {:?}: {}", skill_file, e);
+                continue;
+            }
+        };
+        let (name, description) = parse_skill_frontmatter(&content);
+        let name = name.unwrap_or(folder);
+        out.push(SlashCommand {
+            id: format!("skill-{}", skill_file.to_string_lossy().replace(['/', '\\', ':'], "-")),
+            full_command: format!("/{name}"),
+            name,
+            scope: "skill".to_string(),
+            namespace: None,
+            file_path: skill_file.to_string_lossy().to_string(),
+            content: String::new(),
+            description,
+            allowed_tools: Vec::new(),
+            has_bash_commands: false,
+            has_file_references: false,
+            accepts_arguments: true,
+        });
+    }
+    out
+}
+
 /// Discover all custom slash commands
 #[tauri::command]
 pub async fn slash_commands_list(
@@ -251,6 +333,7 @@ pub async fn slash_commands_list(
 ) -> Result<Vec<SlashCommand>, String> {
     info!("Discovering slash commands");
     let mut commands = Vec::new();
+    let project_path_for_skills = project_path.clone();
 
     // Add default commands
     commands.extend(create_default_commands());
@@ -304,6 +387,28 @@ pub async fn slash_commands_list(
             }
         }
     }
+
+    // DFO fork: add skills. Project skills win over user skills; existing commands win over skills.
+    let mut skills: Vec<SlashCommand> = Vec::new();
+    if let Some(proj_path) = &project_path_for_skills {
+        skills.extend(load_skills_from_dir(
+            &PathBuf::from(proj_path).join(".claude").join("skills"),
+        ));
+    }
+    if let Some(home_dir) = dirs::home_dir() {
+        skills.extend(load_skills_from_dir(&home_dir.join(".claude").join("skills")));
+    }
+    let mut seen: std::collections::HashSet<String> = commands
+        .iter()
+        .map(|c| c.full_command.to_lowercase())
+        .collect();
+    // Project skills were pushed first, so they win the dedupe below
+    let mut added: Vec<SlashCommand> = skills
+        .into_iter()
+        .filter(|s| seen.insert(s.full_command.to_lowercase()))
+        .collect();
+    added.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    commands.extend(added);
 
     info!("Found {} slash commands", commands.len());
     Ok(commands)

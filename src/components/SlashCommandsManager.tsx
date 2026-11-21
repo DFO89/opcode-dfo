@@ -259,6 +259,7 @@ export const SlashCommandsManager: React.FC<SlashCommandsManagerProps> = ({
   // Filter commands
   const filteredCommands = commands.filter(cmd => {
     // Hide default commands
+    if (cmd.scope === 'skill') return false; // DFO fork: skills are not editable here
     if (cmd.scope === 'default') {
       return false;
     }
