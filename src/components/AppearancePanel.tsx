@@ -1,0 +1,364 @@
+import React, { useEffect, useState } from "react";
+import { Check, RotateCcw } from "lucide-react";
+import { Card } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
+import { useTheme } from "@/hooks";
+import {
+  THEME_PRESETS,
+  CUSTOM_COLOR_KEYS,
+  FONT_SIZE_RANGE,
+  CHAT_WIDTH_RANGE,
+  MESSAGE_GAP_RANGE,
+  DEFAULT_FONT_FAMILY,
+  contrastRatio,
+  isHexColor,
+  toHexColor,
+  type CustomThemeColors,
+  type ThemeMode,
+} from "@/contexts/ThemeContext";
+
+/** Fonts that ship with Windows 11 (plus the bundled Inter), offered as suggestions. */
+const FONT_SUGGESTIONS = [
+  "Inter",
+  "Segoe UI",
+  "Segoe UI Variable",
+  "Calibri",
+  "Cambria",
+  "Candara",
+  "Corbel",
+  "Constantia",
+  "Georgia",
+  "Verdana",
+  "Tahoma",
+  "Trebuchet MS",
+  "Arial",
+  "Bahnschrift",
+  "Sitka Text",
+  "Consolas",
+  "Cascadia Code",
+];
+
+const MODES: { id: ThemeMode; label: string }[] = [
+  { id: "dark", label: "Dark" },
+  { id: "gray", label: "Gray" },
+  { id: "light", label: "Light" },
+  { id: "custom", label: "Custom" },
+];
+
+const prettyKey = (key: string) =>
+  key.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase());
+
+/** Color swatch + hex box. Keeps its own draft so typing a half-finished hex never hits the theme. */
+const ColorField: React.FC<{
+  name: keyof CustomThemeColors;
+  value: string;
+  pairWith?: string;
+  onChange: (hex: string) => void;
+}> = ({ name, value, pairWith, onChange }) => {
+  const hex = toHexColor(value) ?? "#000000";
+  const [draft, setDraft] = useState(hex);
+  useEffect(() => setDraft(hex), [hex]);
+
+  const ratio = pairWith ? contrastRatio(value, pairWith) : null;
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between">
+        <Label htmlFor={`color-${name}`} className="text-caption">{prettyKey(name)}</Label>
+        {ratio !== null && (
+          <span
+            className={cn(
+              "text-[10px] font-mono",
+              ratio >= 4.5 ? "text-muted-foreground" : "text-destructive"
+            )}
+            title="Contrast against its paired color. 4.5 or higher reads well."
+          >
+            {ratio.toFixed(1)}:1
+          </span>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          type="color"
+          aria-label={`${prettyKey(name)} color`}
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            onChange(e.target.value);
+          }}
+          className="h-9 w-10 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+        />
+        <Input
+          id={`color-${name}`}
+          value={draft}
+          spellCheck={false}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft(v);
+            if (isHexColor(v)) onChange(v);
+          }}
+          onBlur={() => setDraft(hex)}
+          className="h-9 font-mono text-xs"
+        />
+      </div>
+    </div>
+  );
+};
+
+/** Slider with a local value so dragging stays smooth while the theme commits in the background. */
+const SliderRow: React.FC<{
+  label: string;
+  hint?: string;
+  value: number;
+  range: { min: number; max: number };
+  step?: number;
+  unit?: string;
+  disabled?: boolean;
+  onChange: (v: number) => void;
+}> = ({ label, hint, value, range, step = 1, unit = "px", disabled, onChange }) => {
+  const [local, setLocal] = useState(value);
+  useEffect(() => setLocal(value), [value]);
+  return (
+    <div className={cn("space-y-2", disabled && "opacity-50")}>
+      <div className="flex items-center justify-between">
+        <div>
+          <Label>{label}</Label>
+          {hint && <p className="text-caption text-muted-foreground mt-0.5">{hint}</p>}
+        </div>
+        <span className="text-sm font-mono tabular-nums">{local}{unit}</span>
+      </div>
+      <input
+        type="range"
+        min={range.min}
+        max={range.max}
+        step={step}
+        value={local}
+        disabled={disabled}
+        aria-label={label}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          setLocal(v);
+          onChange(v);
+        }}
+        className="w-full accent-primary cursor-pointer disabled:cursor-default"
+      />
+    </div>
+  );
+};
+
+/**
+ * Theme panel: mode, preset palettes, per-color pickers, font, font size,
+ * chat width, and message spacing. Everything applies live and is saved.
+ */
+export const AppearancePanel: React.FC = () => {
+  const {
+    theme,
+    setTheme,
+    customColors,
+    setCustomColors,
+    applyColorPreset,
+    appearance,
+    setAppearance,
+    resetToDefaults,
+  } = useTheme();
+
+  const [fontDraft, setFontDraft] = useState(appearance.fontFamily);
+  useEffect(() => setFontDraft(appearance.fontFamily), [appearance.fontFamily]);
+
+  const activePresetId =
+    theme === "custom"
+      ? THEME_PRESETS.find((p) =>
+          CUSTOM_COLOR_KEYS.every(
+            (k) => toHexColor(p.colors[k]) === toHexColor(customColors[k])
+          )
+        )?.id
+      : undefined;
+
+  const fullWidth = appearance.chatMaxWidth === "full";
+
+  return (
+    <div className="space-y-6">
+      {/* Mode */}
+      <Card className="p-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-heading-4">Theme</h3>
+            <p className="text-caption text-muted-foreground mt-1">
+              Built-in themes, or Custom to use a preset or your own colors
+            </p>
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-muted/30 rounded-lg">
+            {MODES.map((m) => (
+              <button
+                key={m.id}
+                onClick={() => setTheme(m.id)}
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all",
+                  theme === m.id ? "bg-background shadow-sm" : "hover:bg-background/50"
+                )}
+              >
+                {theme === m.id && <Check className="h-3 w-3" />}
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Presets */}
+        <div>
+          <Label>Preset color pairings</Label>
+          <div className="mt-2 grid grid-cols-2 md:grid-cols-3 gap-3">
+            {THEME_PRESETS.map((p) => {
+              const active = activePresetId === p.id;
+              return (
+                <button
+                  key={p.id}
+                  onClick={() => applyColorPreset(p.colors)}
+                  className={cn(
+                    "text-left rounded-lg border p-3 transition-colors hover:border-ring",
+                    active ? "border-primary ring-1 ring-primary" : "border-border"
+                  )}
+                  style={{ backgroundColor: p.colors.background, color: p.colors.foreground }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-medium">{p.name}</span>
+                    {active && <Check className="h-3.5 w-3.5" />}
+                  </div>
+                  <div className="text-xs mt-0.5" style={{ color: p.colors.mutedForeground }}>
+                    {p.description}
+                  </div>
+                  <div className="flex gap-1.5 mt-2">
+                    {[p.colors.card, p.colors.primary, p.colors.accent, p.colors.destructive].map(
+                      (c, i) => (
+                        <span
+                          key={i}
+                          className="h-3.5 w-3.5 rounded-full border"
+                          style={{ backgroundColor: c, borderColor: p.colors.border }}
+                        />
+                      )
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Color pickers */}
+        {theme === "custom" && (
+          <div className="space-y-3 p-4 border rounded-lg bg-muted/20">
+            <div>
+              <h4 className="text-label">Custom colors</h4>
+              <p className="text-caption text-muted-foreground mt-0.5">
+                The ratio next to text colors is contrast against the surface they sit on
+              </p>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+              {CUSTOM_COLOR_KEYS.map((key) => {
+                const base = key.endsWith("Foreground")
+                  ? (key.slice(0, -"Foreground".length) as keyof CustomThemeColors)
+                  : key === "foreground"
+                  ? "background"
+                  : undefined;
+                return (
+                  <ColorField
+                    key={key}
+                    name={key}
+                    value={customColors[key]}
+                    pairWith={base ? customColors[base as keyof CustomThemeColors] : undefined}
+                    onChange={(hex) => setCustomColors({ [key]: hex } as Partial<CustomThemeColors>)}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {/* Typography */}
+      <Card className="p-6 space-y-5">
+        <h3 className="text-heading-4">Text</h3>
+        <div className="space-y-2">
+          <Label htmlFor="font-family">Font</Label>
+          <p className="text-caption text-muted-foreground">
+            Any font installed on this PC. Code blocks stay monospace.
+          </p>
+          <div className="flex gap-2">
+            <Input
+              id="font-family"
+              list="dfo-font-suggestions"
+              value={fontDraft}
+              placeholder={DEFAULT_FONT_FAMILY}
+              onChange={(e) => setFontDraft(e.target.value)}
+              onBlur={() => setAppearance({ fontFamily: fontDraft.trim() || DEFAULT_FONT_FAMILY })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") setAppearance({ fontFamily: fontDraft.trim() || DEFAULT_FONT_FAMILY });
+              }}
+              className="max-w-sm"
+              style={{ fontFamily: fontDraft || undefined }}
+            />
+            <datalist id="dfo-font-suggestions">
+              {FONT_SUGGESTIONS.map((f) => (
+                <option key={f} value={f} />
+              ))}
+            </datalist>
+          </div>
+        </div>
+        <SliderRow
+          label="Chat text size"
+          hint="Scales the chat messages only. Ctrl + and Ctrl - also change it, Ctrl 0 resets"
+          value={appearance.fontSize}
+          range={FONT_SIZE_RANGE}
+          onChange={(v) => setAppearance({ fontSize: v })}
+        />
+      </Card>
+
+      {/* Layout */}
+      <Card className="p-6 space-y-5">
+        <h3 className="text-heading-4">Chat layout</h3>
+        <div className="flex items-center justify-between">
+          <div>
+            <Label htmlFor="full-width">Full width</Label>
+            <p className="text-caption text-muted-foreground mt-0.5">Let the chat fill the window</p>
+          </div>
+          <Switch
+            id="full-width"
+            checked={fullWidth}
+            onCheckedChange={(on) =>
+              setAppearance({ chatMaxWidth: on ? "full" : CHAT_WIDTH_RANGE.default })
+            }
+          />
+        </div>
+        <SliderRow
+          label="Chat width"
+          hint="Max width of the message column (margins grow as it shrinks)"
+          value={fullWidth ? CHAT_WIDTH_RANGE.max : (appearance.chatMaxWidth as number)}
+          range={CHAT_WIDTH_RANGE}
+          step={8}
+          disabled={fullWidth}
+          onChange={(v) => setAppearance({ chatMaxWidth: v })}
+        />
+        <SliderRow
+          label="Message spacing"
+          hint="Gap between messages"
+          value={appearance.messageGap}
+          range={MESSAGE_GAP_RANGE}
+          onChange={(v) => setAppearance({ messageGap: v })}
+        />
+      </Card>
+
+      <div className="flex justify-end">
+        <Button variant="outline" size="sm" onClick={() => resetToDefaults()}>
+          <RotateCcw className="h-3.5 w-3.5 mr-2" />
+          Reset appearance to defaults
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+export default AppearancePanel;

@@ -621,6 +621,13 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
 pub fn create_command_with_env(program: &str) -> Command {
     let mut cmd = Command::new(program);
 
+    // DFO fork: no console window flashes up (CREATE_NO_WINDOW)
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+
     info!("Creating command for: {}", program);
 
     // Inherit essential environment variables from parent process

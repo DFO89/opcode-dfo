@@ -5,7 +5,7 @@ import { api, type Project, type Session, type ClaudeMdFile } from "@/lib/api";
 import { initializeWebMode } from "@/lib/apiAdapter";
 import { OutputCacheProvider } from "@/lib/outputCache";
 import { TabProvider, useTabContext } from "@/contexts/TabContext";
-import { ThemeProvider } from "@/contexts/ThemeContext";
+import { ThemeProvider, FONT_SIZE_RANGE } from "@/contexts/ThemeContext";
 import { Card } from "@/components/ui/card";
 import { ProjectList } from "@/components/ProjectList";
 import { FilePicker } from "@/components/FilePicker";
@@ -24,7 +24,7 @@ import { ProjectSettings } from '@/components/ProjectSettings';
 import { TabManager } from "@/components/TabManager";
 import { TabContent } from "@/components/TabContent";
 import { useTabState } from "@/hooks/useTabState";
-import { useAppLifecycle, useTrackEvent } from "@/hooks";
+import { useAppLifecycle, useTrackEvent, useTheme } from "@/hooks";
 import { StartupIntro } from "@/components/StartupIntro";
 
 type View = 
@@ -171,6 +171,29 @@ function AppContent() {
       window.removeEventListener('mouseup', handleMouseUp);
     };
   }, [view]);
+
+  // Chat zoom (DFO fork): Ctrl + / Ctrl - / Ctrl 0 change the chat text size
+  // only. The window's own zoom is off, so title bar and panels never scale.
+  const { appearance, setAppearance } = useTheme();
+  const chatSizeRef = useRef(appearance.fontSize);
+  chatSizeRef.current = appearance.fontSize;
+  useEffect(() => {
+    const handleZoomKeys = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const step = 2;
+      let next: number | null = null;
+      if (e.key === '=' || e.key === '+') next = chatSizeRef.current + step;
+      else if (e.key === '-' || e.key === '_') next = chatSizeRef.current - step;
+      else if (e.key === '0') next = FONT_SIZE_RANGE.default;
+      if (next === null) return;
+      e.preventDefault();
+      next = Math.min(FONT_SIZE_RANGE.max, Math.max(FONT_SIZE_RANGE.min, next));
+      chatSizeRef.current = next;
+      setAppearance({ fontSize: next });
+    };
+    window.addEventListener('keydown', handleZoomKeys);
+    return () => window.removeEventListener('keydown', handleZoomKeys);
+  }, [setAppearance]);
 
   // Listen for Claude not found events
   useEffect(() => {

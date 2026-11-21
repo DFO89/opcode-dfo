@@ -1648,6 +1648,10 @@ fn create_command_with_env(program: &str) -> Command {
     // Create a new tokio Command from the program path
     let mut tokio_cmd = Command::new(program);
 
+    // DFO fork: no console window flashes up when Claude starts (CREATE_NO_WINDOW)
+    #[cfg(windows)]
+    tokio_cmd.creation_flags(0x08000000);
+
     // Copy over all environment variables from the std::process::Command
     // This is a workaround since we can't directly convert between the two types
     for (key, value) in std::env::vars() {

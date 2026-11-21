@@ -267,15 +267,13 @@ html {
 /* DFO appearance variables. Defaults live here; ThemeContext overrides them
    inline on <html> from the saved Appearance settings. */
 :root {
-  --dfo-base-font-size: 16px;
+  --dfo-chat-zoom: 1; /* chat text size / 16, set by ThemeContext */
   --dfo-chat-max-width: 1152px; /* matches the old max-w-6xl chat column */
   --dfo-message-gap: 16px;
 }
 
-/* Base font size: every rem based size (Tailwind text, spacing) scales with it */
-html {
-  font-size: var(--dfo-base-font-size, 16px);
-}
+/* The app chrome stays at a fixed size. Chat text size only scales the chat
+   messages, through --dfo-chat-zoom (see ClaudeCodeSession). */
 
 body {
   background-color: var(--color-background);

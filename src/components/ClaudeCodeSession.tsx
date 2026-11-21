@@ -247,6 +247,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     getScrollElement: () => parentRef.current,
     estimateSize: () => 150, // Estimate, will be dynamically measured
     overscan: 5,
+    // Measured heights follow the row, not its position, so regrouping never reuses a wrong height
+    getItemKey: (index) => renderItems[index]?.key ?? index,
   });
 
   // Debug logging
@@ -285,27 +287,28 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     onStreamingChange?.(isLoading, claudeSessionId);
   }, [isLoading, claudeSessionId, onStreamingChange]);
 
-  // Auto-scroll to bottom when new messages arrive
+  // Auto-scroll to bottom when new rows arrive (DFO: instant, and keyed to
+  // the grouped row count, so it doesn't slide around while a reply streams)
   useEffect(() => {
-    if (displayableMessages.length > 0) {
+    if (renderItems.length > 0) {
       // Use a more precise scrolling method to ensure content is fully visible
       setTimeout(() => {
         const scrollElement = parentRef.current;
         if (scrollElement) {
           // First, scroll using virtualizer to get close to the bottom
-          rowVirtualizer.scrollToIndex(displayableMessages.length - 1, { align: 'end', behavior: 'auto' });
+          rowVirtualizer.scrollToIndex(renderItems.length - 1, { align: 'end', behavior: 'auto' });
 
           // Then use direct scroll to ensure we reach the absolute bottom
           requestAnimationFrame(() => {
             scrollElement.scrollTo({
               top: scrollElement.scrollHeight,
-              behavior: 'smooth'
+              behavior: 'auto'
             });
           });
         }
       }, 50);
     }
-  }, [displayableMessages.length, rowVirtualizer]);
+  }, [renderItems.length, rowVirtualizer]);
 
   // Calculate total tokens from messages
   useEffect(() => {
@@ -1248,7 +1251,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       }}
     >
       <div
-        className="relative w-full max-w-6xl mx-auto px-4 pt-8 pb-4"
+        className="relative w-full max-w-[var(--dfo-chat-max-width)] mx-auto px-4 pt-8 pb-4"
         style={{
           height: `${Math.max(rowVirtualizer.getTotalSize(), 100)}px`,
           minHeight: '100px',
@@ -1263,15 +1266,15 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                 key={virtualItem.key}
                 data-index={virtualItem.index}
                 ref={(el) => el && rowVirtualizer.measureElement(el)}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.3 }}
-                className="absolute inset-x-4 pb-4"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.2 }}
+                className="absolute inset-x-4 pb-[var(--dfo-message-gap)]"
                 style={{
                   top: virtualItem.start,
                 }}
               >
+                <div style={{ zoom: "var(--dfo-chat-zoom)" }}>
                 {item.kind === "steps" ? (
                   <ToolStepsGroup
                     groupKey={item.key}
@@ -1289,6 +1292,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                     onLinkDetected={handleLinkDetected}
                   />
                 )}
+                </div>
               </motion.div>
             );
           })}
@@ -1313,7 +1317,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.15 }}
-          className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive mb-20 w-full max-w-6xl mx-auto"
+          className="rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive mb-20 w-full max-w-[var(--dfo-chat-max-width)] mx-auto"
         >
           {error}
         </motion.div>
@@ -1383,7 +1387,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
             />
           ) : (
             // Original layout when no preview
-            <div className="h-full flex flex-col max-w-6xl mx-auto px-6">
+            <div className="h-full flex flex-col max-w-[var(--dfo-chat-max-width)] w-full mx-auto px-6">
               {projectPathInput}
               {messagesList}
               
@@ -1528,7 +1532,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                           const scrollElement = parentRef.current;
                           if (scrollElement) {
                             // First, scroll using virtualizer to get close to the bottom
-                            rowVirtualizer.scrollToIndex(displayableMessages.length - 1, { align: 'end', behavior: 'auto' });
+                            rowVirtualizer.scrollToIndex(renderItems.length - 1, { align: 'end', behavior: 'auto' });
 
                             // Then use direct scroll to ensure we reach the absolute bottom
                             requestAnimationFrame(() => {

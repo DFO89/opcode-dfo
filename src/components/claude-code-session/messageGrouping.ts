@@ -102,8 +102,8 @@ function roleOf(message: ClaudeStreamMessage): Role {
 
 /**
  * Turn the displayable message list into chat rows: consecutive tool steps
- * between two text replies become one "steps" row. A run that turns out to be
- * thinking only (no tools) is emitted as normal rows.
+ * between two text replies become one "steps" row. A thinking-only run is
+ * one collapsed "Thought" row.
  */
 export function buildChatRenderItems(messages: ClaudeStreamMessage[]): ChatRenderItem[] {
   const items: ChatRenderItem[] = [];
@@ -115,37 +115,34 @@ export function buildChatRenderItems(messages: ClaudeStreamMessage[]): ChatRende
 
     let toolUses = 0;
     let toolResults = 0;
-    let firstId: string | undefined;
     const toolNames: string[] = [];
 
     for (const m of run) {
       for (const block of blocksOf(m)) {
         if (block?.type === "tool_use") {
           toolUses += 1;
-          if (!firstId && block.id) firstId = block.id;
           if (!isSubagentMessage(m) && typeof block.name === "string") {
             const name = prettyToolName(block.name);
             if (!toolNames.includes(name)) toolNames.push(name);
           }
         } else if (block?.type === "tool_result") {
           toolResults += 1;
-          if (!firstId && block.tool_use_id) firstId = block.tool_use_id;
         }
       }
     }
 
+    // DFO 11.21.26: every run is one row, thinking-only runs included, and the
+    // key comes from the run's first message. So while a reply streams in, the
+    // row only changes its label ("Thinking" -> "Working through N steps")
+    // instead of a thinking box appearing and then being swapped out.
     const stepCount = toolUses > 0 ? toolUses : toolResults;
-    if (stepCount > 0) {
-      items.push({
-        kind: "steps",
-        key: `steps-${firstId ?? runKeys[0]}`,
-        messages: run,
-        stepCount,
-        toolNames,
-      });
-    } else {
-      run.forEach((m, i) => items.push({ kind: "message", key: runKeys[i], message: m }));
-    }
+    items.push({
+      kind: "steps",
+      key: `steps-${runKeys[0]}`,
+      messages: run,
+      stepCount,
+      toolNames,
+    });
 
     run = [];
     runKeys = [];

@@ -36,11 +36,52 @@ pub async fn set_conversation_mode(on: bool) -> Result<bool, String> {
             fs::write(&path, b"")
                 .map_err(|e| format!("Failed to create {}: {}", path.display(), e))?;
         }
-    } else if path.exists() {
-        fs::remove_file(&path)
-            .map_err(|e| format!("Failed to delete {}: {}", path.display(), e))?;
+    } else {
+        if path.exists() {
+            fs::remove_file(&path)
+                .map_err(|e| format!("Failed to delete {}: {}", path.display(), e))?;
+        }
+        // Turning voice off also cuts off a reply that is already playing
+        stop_voice();
     }
     Ok(path.is_file())
+}
+
+/// Stops the reply that is playing right now, without changing the on/off state.
+#[tauri::command]
+pub async fn stop_voice_playback() -> Result<(), String> {
+    stop_voice();
+    Ok(())
+}
+
+/// Kills the speak.ps1 process the TTS Stop hook started. The hook writes its
+/// PID to ~/.claude/hooks/tts_speak.pid. The IMAGENAME filter means a recycled
+/// PID that is not powershell.exe is never touched.
+fn stop_voice() {
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+    else {
+        return;
+    };
+    let pid_file = home.join(".claude").join("hooks").join("tts_speak.pid");
+    let Ok(raw) = fs::read_to_string(&pid_file) else { return };
+    let Ok(pid) = raw.trim().parse::<u32>() else { return };
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/FI", &format!("PID eq {}", pid), "/FI", "IMAGENAME eq powershell.exe"])
+            .creation_flags(0x08000000)
+            .output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill").arg(pid.to_string()).output();
+    }
+    let _ = fs::remove_file(&pid_file);
 }
 
 /// Deletes the flag file when the app exits so voice playback never outlives

@@ -289,6 +289,7 @@ fn main() {
             // Conversation Mode (TTS flag file)
             commands::conversation_mode::get_conversation_mode,
             commands::conversation_mode::set_conversation_mode,
+            commands::conversation_mode::stop_voice_playback,
             // DFO: chat titles and chat deletion
             commands::dfo_sessions::delete_session,
             commands::dfo_sessions::get_session_title,

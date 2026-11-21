@@ -1064,6 +1064,11 @@ export const api = {
     return apiCall<boolean>("set_conversation_mode", { on });
   },
 
+  /** Stops the reply being read aloud right now (DFO fork). Voice stays on. */
+  async stopVoicePlayback(): Promise<void> {
+    return apiCall<void>("stop_voice_playback");
+  },
+
   /**
    * Cancels the currently running Claude Code execution
    * @param sessionId - Optional session ID to cancel a specific session

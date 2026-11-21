@@ -11,7 +11,7 @@ export type ChatMaxWidth = number | 'full';
 export interface AppearanceSettings {
   /** UI and chat font family, applied through --font-sans. Code stays on --font-mono. */
   fontFamily: string;
-  /** Root font size in px. Every rem based size in the app scales with it. */
+  /** Chat text size in px (16 = 100%). Scales only the chat messages, via --dfo-chat-zoom. */
   fontSize: number;
   /** Max width of the chat column in px, or 'full'. Exposed as --dfo-chat-max-width. */
   chatMaxWidth: ChatMaxWidth;
@@ -74,7 +74,7 @@ const COMMIT_DELAY_MS = 250;
 
 export const DEFAULT_THEME: ThemeMode = 'gray';
 export const DEFAULT_FONT_FAMILY = 'Inter';
-export const FONT_SIZE_RANGE = { min: 13, max: 20, default: 16 };
+export const FONT_SIZE_RANGE = { min: 13, max: 32, default: 16 };
 export const CHAT_WIDTH_RANGE = { min: 640, max: 1400, default: 1152 };
 export const MESSAGE_GAP_RANGE = { min: 0, max: 48, default: 16 };
 
@@ -397,7 +397,9 @@ const computeDocumentStyle = (
 
   vars['--font-sans'] =
     appearance.fontFamily === DEFAULT_FONT_FAMILY ? null : buildFontStack(appearance.fontFamily);
-  vars['--dfo-base-font-size'] = `${appearance.fontSize}px`;
+  // Chat-only scaling (11.21.26): the old whole-app root font size is cleared.
+  vars['--dfo-base-font-size'] = null;
+  vars['--dfo-chat-zoom'] = String(appearance.fontSize / FONT_SIZE_RANGE.default);
   vars['--dfo-chat-max-width'] =
     appearance.chatMaxWidth === 'full' ? '100%' : `${appearance.chatMaxWidth}px`;
   vars['--dfo-message-gap'] = `${appearance.messageGap}px`;

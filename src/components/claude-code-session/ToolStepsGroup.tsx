@@ -39,9 +39,14 @@ export const ToolStepsGroup: React.FC<ToolStepsGroupProps> = ({
   const [isExpanded, toggle] = usePersistentToggle(groupKey);
 
   const stepWord = stepCount === 1 ? "step" : "steps";
-  const label = isActive
-    ? `Working through ${stepCount} ${stepWord}`
-    : `Worked through ${stepCount} ${stepWord}`;
+  const label =
+    stepCount === 0
+      ? isActive
+        ? "Thinking"
+        : "Thought"
+      : isActive
+        ? `Working through ${stepCount} ${stepWord}`
+        : `Worked through ${stepCount} ${stepWord}`;
 
   const shownNames = toolNames.slice(0, MAX_NAMES).join(", ");
   const extraNames = toolNames.length - MAX_NAMES;
