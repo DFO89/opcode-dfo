@@ -1,0 +1,324 @@
+import React, { useEffect, useMemo, useRef } from "react";
+import { Cpu, Gauge } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { TooltipSimple } from "@/components/ui/tooltip-modern";
+import type { ClaudeStreamMessage } from "./AgentExecution";
+
+/** Used only when the stream has never reported a context window. */
+const FALLBACK_CONTEXT_WINDOW = 200_000;
+/** Above this share of the window the bar turns amber. */
+const WARN_PERCENT = 75;
+const WINDOW_CACHE_KEY = "opcode.contextWindows";
+
+interface StatusBarProps {
+  /** Messages of this session (live stream plus loaded history) */
+  messages: ClaudeStreamMessage[];
+  /** Model alias picked in the prompt bar for the next prompt */
+  selectedModel: "sonnet" | "opus";
+  /** Total input + output tokens across the session, for the tooltip */
+  totalTokens?: number;
+  /** Extra controls on the right side (e.g. the Conversation Mode toggle) */
+  rightSlot?: React.ReactNode;
+  className?: string;
+}
+
+/**
+ * Turns a model id into a short display name.
+ * claude-opus-5-5 -> "Opus 5.5", claude-3-5-sonnet-20241022 -> "Sonnet 3.5",
+ * claude-sonnet-4-5@20250929 -> "Sonnet 4.5", opus -> "Opus".
+ */
+export function formatModelName(id?: string | null): string | null {
+  if (!id) return null;
+  let s = id.toLowerCase().replace(/\[.*?\]/g, "").trim();
+  const claudeAt = s.indexOf("claude-");
+  if (claudeAt > 0) s = s.slice(claudeAt); // provider prefixes like "us.anthropic."
+  s = s.replace(/^claude-/, "").replace(/-v\d+(:\d+)?$/, "");
+  const parts = s
+    .split(/[-_.@]/)
+    .filter(Boolean)
+    .filter((p) => !/^\d{8}$/.test(p)); // drop date stamps
+  const family = parts.find((p) => /^[a-z]+$/.test(p));
+  if (!family) return id;
+  const version = parts.filter((p) => /^\d+$/.test(p)).join(".");
+  const name = family.charAt(0).toUpperCase() + family.slice(1);
+  return version ? `${name} ${version}` : name;
+}
+
+/** Comparable key for a model id: lowercase, no [1m]-style suffix, no date. */
+function modelKey(id: string): string {
+  return id
+    .toLowerCase()
+    .replace(/\[.*?\]/g, "")
+    .replace(/[-@]\d{8}$/, "")
+    .trim();
+}
+
+/** Model family ("opus", "sonnet", ...) from an id or alias. */
+function modelFamily(id: string): string | null {
+  const name = formatModelName(id);
+  return name ? name.split(" ")[0].toLowerCase() : null;
+}
+
+function formatTokens(n: number): string {
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
+}
+
+function formatCost(usd: number): string {
+  if (usd > 0 && usd < 0.01) return "<$0.01";
+  return `$${usd.toFixed(2)}`;
+}
+
+/** Subagent (Task) messages carry their own context, not the main thread's. */
+function isSidechain(msg: ClaudeStreamMessage): boolean {
+  return !!msg.isSidechain || !!msg.parent_tool_use_id;
+}
+
+/** Model id and context used, from the most recent main-thread assistant message. */
+function latestAssistantUsage(messages: ClaudeStreamMessage[]): {
+  model: string | null;
+  used: number | null;
+} {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.type !== "assistant" || isSidechain(msg)) continue;
+    const inner = msg.message as any;
+    const model: string | undefined = inner?.model;
+    if (model === "<synthetic>") continue; // local error notices, not real turns
+    const usage: any = inner?.usage;
+    if (!usage) continue;
+    const used =
+      (Number(usage.input_tokens) || 0) +
+      (Number(usage.cache_read_input_tokens) || 0) +
+      (Number(usage.cache_creation_input_tokens) || 0);
+    return { model: model || null, used };
+  }
+  return { model: null, used: null };
+}
+
+/** Model id announced by the most recent system/init message. */
+function latestInitModel(messages: ClaudeStreamMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.type === "system" && msg.subtype === "init" && typeof msg.model === "string") {
+      return msg.model;
+    }
+  }
+  return null;
+}
+
+/**
+ * Context window reported by the newest result message, read from
+ * modelUsage[<model id>].contextWindow. Prefers the entry for the model in use;
+ * otherwise the entry that consumed the most tokens (the main thread).
+ */
+function reportedContextWindow(
+  messages: ClaudeStreamMessage[],
+  modelId: string | null
+): { model: string; size: number } | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.type !== "result") continue;
+    const usageByModel = msg.modelUsage || msg.model_usage_since_last_result;
+    if (!usageByModel || typeof usageByModel !== "object") continue;
+
+    const entries = Object.entries(usageByModel as Record<string, any>).filter(
+      ([, u]) => u && Number(u.contextWindow) > 0
+    );
+    if (entries.length === 0) continue;
+
+    const wanted = modelId ? modelKey(modelId) : null;
+    const exact = wanted ? entries.find(([k]) => modelKey(k) === wanted) : undefined;
+    const tokens = (u: any) =>
+      (Number(u.inputTokens) || 0) +
+      (Number(u.cacheReadInputTokens) || 0) +
+      (Number(u.cacheCreationInputTokens) || 0);
+    const best =
+      exact ?? entries.reduce((a, b) => (tokens(b[1]) > tokens(a[1]) ? b : a));
+    return { model: best[0], size: Number(best[1].contextWindow) };
+  }
+  return null;
+}
+
+/**
+ * Session cost from result messages. Each result's model_usage_since_last_result
+ * is a per-turn delta, so summing it never double counts. Older CLIs without it
+ * fall back to total_cost_usd, which covers one CLI run (one prompt here).
+ */
+function sessionCost(messages: ClaudeStreamMessage[]): number | null {
+  let total = 0;
+  let seen = false;
+  for (const msg of messages) {
+    if (msg.type !== "result") continue;
+    const delta = msg.model_usage_since_last_result;
+    if (delta && typeof delta === "object") {
+      const costs = Object.values(delta as Record<string, any>)
+        .map((u) => Number(u?.costUSD))
+        .filter((c) => Number.isFinite(c));
+      if (costs.length > 0) {
+        total += costs.reduce((a, b) => a + b, 0);
+        seen = true;
+        continue;
+      }
+    }
+    const runCost = Number(msg.total_cost_usd ?? msg.cost_usd);
+    if (Number.isFinite(runCost)) {
+      total += runCost;
+      seen = true;
+    }
+  }
+  return seen ? total : null;
+}
+
+// Context windows the stream has reported, keyed by model id and by family,
+// remembered across sessions so a fresh chat can show the real size early.
+const knownWindows = new Map<string, number>();
+try {
+  const raw = localStorage.getItem(WINDOW_CACHE_KEY);
+  if (raw) {
+    for (const [k, v] of Object.entries(JSON.parse(raw) as Record<string, number>)) {
+      if (Number(v) > 0) knownWindows.set(k, Number(v));
+    }
+  }
+} catch {
+  /* storage unavailable: start empty */
+}
+
+function rememberWindow(model: string, size: number) {
+  const keys = [modelKey(model), modelFamily(model)].filter(Boolean) as string[];
+  let changed = false;
+  for (const k of keys) {
+    if (knownWindows.get(k) !== size) {
+      knownWindows.set(k, size);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  try {
+    localStorage.setItem(WINDOW_CACHE_KEY, JSON.stringify(Object.fromEntries(knownWindows)));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Slim status bar for a chat session: model in use, context used, session cost.
+ */
+export const StatusBar: React.FC<StatusBarProps> = ({
+  messages,
+  selectedModel,
+  totalTokens,
+  rightSlot,
+  className,
+}) => {
+  const { model: assistantModel, used } = useMemo(() => latestAssistantUsage(messages), [messages]);
+  const initModel = useMemo(() => latestInitModel(messages), [messages]);
+  const modelInUse = assistantModel || initModel;
+
+  const reported = useMemo(
+    () => reportedContextWindow(messages, modelInUse),
+    [messages, modelInUse]
+  );
+  const cost = useMemo(() => sessionCost(messages), [messages]);
+
+  // Per-session cache: result messages are not part of saved history, so keep
+  // the last reported window even after the session reloads from disk.
+  const sessionWindowRef = useRef<{ model: string; size: number } | null>(null);
+  if (reported) sessionWindowRef.current = reported;
+
+  useEffect(() => {
+    if (reported) rememberWindow(reported.model, reported.size);
+  }, [reported]);
+
+  const lookupModel = modelInUse || selectedModel;
+  const cachedWindow =
+    sessionWindowRef.current &&
+    (!modelInUse || modelKey(sessionWindowRef.current.model) === modelKey(modelInUse))
+      ? sessionWindowRef.current.size
+      : knownWindows.get(modelKey(lookupModel)) ??
+        knownWindows.get(modelFamily(lookupModel) ?? "") ??
+        null;
+  const contextWindow = reported?.size ?? cachedWindow ?? FALLBACK_CONTEXT_WINDOW;
+  const isEstimate = !reported && cachedWindow === null;
+
+  const percent = used !== null ? Math.min(100, (used / contextWindow) * 100) : 0;
+  const percentLabel = used === null ? "0%" : percent < 1 && used > 0 ? "<1%" : `${Math.round(percent)}%`;
+  const warn = percent > WARN_PERCENT;
+
+  const displayModel =
+    formatModelName(modelInUse) ?? formatModelName(selectedModel) ?? selectedModel;
+  const inUseFamily = modelInUse ? modelFamily(modelInUse) : null;
+  const nextDiffers = !!inUseFamily && inUseFamily !== selectedModel;
+
+  const modelTooltip = [
+    modelInUse ? `Model in use: ${modelInUse}` : "No response yet. Next prompt uses this model.",
+    nextDiffers ? `Next prompt: ${formatModelName(selectedModel)}` : null,
+  ]
+    .filter(Boolean)
+    .join(". ");
+
+  const contextTooltip = [
+    used === null
+      ? "No usage reported yet"
+      : `${used.toLocaleString()} of ${contextWindow.toLocaleString()} tokens in context`,
+    reported
+      ? "Window reported by Claude Code"
+      : isEstimate
+        ? `Window not reported yet, assuming ${contextWindow.toLocaleString()}`
+        : "Window from an earlier report",
+    totalTokens ? `Session tokens in/out: ${totalTokens.toLocaleString()}` : null,
+  ]
+    .filter(Boolean)
+    .join(". ");
+
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-3 px-4 pt-1.5 text-[11px] leading-none text-muted-foreground select-none",
+        className
+      )}
+    >
+      <TooltipSimple content={modelTooltip} side="top">
+        <div className="flex items-center gap-1 cursor-default">
+          <Cpu className="h-3 w-3" />
+          <span className="font-medium text-foreground/80">{displayModel}</span>
+          {nextDiffers && (
+            <span className="opacity-70">(next: {formatModelName(selectedModel)})</span>
+          )}
+        </div>
+      </TooltipSimple>
+
+      <TooltipSimple content={contextTooltip} side="top">
+        <div className={cn("flex items-center gap-1.5 cursor-default", warn && "text-amber-500")}>
+          <Gauge className="h-3 w-3" />
+          <div className="h-1.5 w-16 rounded-full bg-muted overflow-hidden">
+            <div
+              className={cn(
+                "h-full rounded-full transition-all duration-300",
+                warn ? "bg-amber-500" : "bg-primary/70"
+              )}
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+          <span className="font-mono">{percentLabel}</span>
+          <span className="opacity-70">
+            of {formatTokens(contextWindow)}
+            {isEstimate ? " (est.)" : ""}
+          </span>
+        </div>
+      </TooltipSimple>
+
+      {cost !== null && (
+        <TooltipSimple content="Cost of the prompts sent in this window" side="top">
+          <span className="font-mono cursor-default">{formatCost(cost)}</span>
+        </TooltipSimple>
+      )}
+
+      {rightSlot && <div className="ml-auto flex items-center gap-1">{rightSlot}</div>}
+    </div>
+  );
+};

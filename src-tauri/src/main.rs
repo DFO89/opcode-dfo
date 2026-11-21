@@ -286,10 +286,22 @@ fn main() {
             commands::slash_commands::slash_command_get,
             commands::slash_commands::slash_command_save,
             commands::slash_commands::slash_command_delete,
+            // Conversation Mode (TTS flag file)
+            commands::conversation_mode::get_conversation_mode,
+            commands::conversation_mode::set_conversation_mode,
+            // DFO: chat titles and chat deletion
+            commands::dfo_sessions::delete_session,
+            commands::dfo_sessions::get_session_title,
             // Proxy Settings
             get_proxy_settings,
             save_proxy_settings,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // Voice playback must not outlive the app: drop the TTS flag on exit.
+            if let tauri::RunEvent::Exit = event {
+                commands::conversation_mode::clear_conversation_mode_on_exit();
+            }
+        });
 }

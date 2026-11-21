@@ -6,7 +6,6 @@ import {
   GitBranch,
   ChevronUp,
   X,
-  Hash,
   Wrench
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,10 +13,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover } from "@/components/ui/popover";
 import { api, type Session } from "@/lib/api";
+import { getErrorMessage } from "@/lib/apiAdapter";
 import { cn } from "@/lib/utils";
 import { listen, type UnlistenFn } from "@/lib/tauriEvents";
 import { StreamMessage } from "./StreamMessage";
+import { ToolStepsGroup } from "./claude-code-session/ToolStepsGroup";
+import { buildChatRenderItems } from "./claude-code-session/messageGrouping";
 import { FloatingPromptInput, type FloatingPromptInputRef } from "./FloatingPromptInput";
+import { StatusBar } from "./StatusBar";
+import { ConversationModeToggle } from "./ConversationModeToggle";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { TimelineNavigator } from "./TimelineNavigator";
 import { CheckpointSettings } from "./CheckpointSettings";
@@ -95,7 +99,13 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   
   // Queued prompts state
   const [queuedPrompts, setQueuedPrompts] = useState<Array<{ id: string; prompt: string; model: "sonnet" | "opus" }>>([]);
-  
+
+  // Status bar: model picked in the prompt bar (Opus by default)
+  const [selectedModel, setSelectedModel] = useState<"sonnet" | "opus">("opus");
+  // Bumped when a response finishes so the Conversation Mode toggle re-reads
+  // the flag file (a new chat's SessionStart hook deletes it)
+  const [responsesFinished, setResponsesFinished] = useState(0);
+
   // New state for preview feature
   const [showPreview, setShowPreview] = useState(false);
   const [previewUrl, setPreviewUrl] = useState("");
@@ -229,8 +239,11 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     });
   }, [messages]);
 
+  // Chat rows: hides system events and collapses runs of tool steps into one row
+  const renderItems = useMemo(() => buildChatRenderItems(displayableMessages), [displayableMessages]);
+
   const rowVirtualizer = useVirtualizer({
-    count: displayableMessages.length,
+    count: renderItems.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 150, // Estimate, will be dynamically measured
     overscan: 5,
@@ -307,6 +320,14 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     }, 0);
     setTotalTokens(tokens);
   }, [messages]);
+
+  // Conversation Mode toggle re-reads the flag when a run starts (system/init
+  // arrives after SessionStart hooks ran) and when a response finishes.
+  const initMessageCount = useMemo(
+    () => messages.filter(m => m.type === "system" && m.subtype === "init").length,
+    [messages]
+  );
+  const conversationModeRefreshKey = `${initMessageCount}:${responsesFinished}`;
 
   const loadSessionHistory = async () => {
     if (!session) return;
@@ -442,6 +463,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       if (isMountedRef.current) {
         setIsLoading(false);
         hasActiveSessionRef.current = false;
+        setResponsesFinished(n => n + 1);
       }
     });
 
@@ -684,7 +706,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           setIsLoading(false);
           hasActiveSessionRef.current = false;
           isListeningRef.current = false; // Reset listening state
-          
+          setResponsesFinished(n => n + 1); // re-read the Conversation Mode flag
+
           // Track enhanced session stopped metrics when session completes
           if (effectiveSession && claudeSessionId) {
             const sessionStartTimeValue = messages.length > 0 ? messages[0].timestamp || Date.now() : Date.now();
@@ -723,9 +746,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
               errors_encountered: metrics.errorsEncountered,
               
               // Session context
-              model: metrics.modelChanges.length > 0 
-                ? metrics.modelChanges[metrics.modelChanges.length - 1].to 
-                : 'sonnet',
+              model: metrics.modelChanges.length > 0
+                ? metrics.modelChanges[metrics.modelChanges.length - 1].to
+                : 'opus',
               has_checkpoints: metrics.checkpointCount > 0,
               checkpoint_count: metrics.checkpointCount,
               was_resumed: metrics.wasResumed,
@@ -821,7 +844,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         // Track model changes
         const lastModel = sessionMetrics.current.modelChanges.length > 0 
           ? sessionMetrics.current.modelChanges[sessionMetrics.current.modelChanges.length - 1].to
-          : (sessionMetrics.current.wasResumed ? 'sonnet' : model); // Default to sonnet if resumed
+          : (sessionMetrics.current.wasResumed ? 'opus' : model); // Default to opus if resumed
         
         if (lastModel !== model) {
           sessionMetrics.current.modelChanges.push({
@@ -867,12 +890,24 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       }
     } catch (err) {
       console.error("Failed to send prompt:", err);
-      // Surface the backend's reason (e.g. "Project directory not found: ...")
+      // Surface the backend's real reason (e.g. "Project directory not found: ...")
       // instead of hiding it behind a generic message.
-      const detail = typeof err === "string" ? err : err instanceof Error ? err.message : "";
-      setError(detail ? `Failed to send prompt: ${detail}` : "Failed to send prompt");
+      setError(`Failed to start Claude: ${getErrorMessage(err)}`);
       setIsLoading(false);
       hasActiveSessionRef.current = false;
+
+      // The run never started, so no completion event will reset the listeners.
+      // Without this reset the next prompt would skip straight past the
+      // execute call and silently do nothing.
+      unlistenRefs.current.forEach(unlisten => unlisten());
+      unlistenRefs.current = [];
+      isListeningRef.current = false;
+
+      // Bring the error box into view
+      setTimeout(() => {
+        const scrollElement = parentRef.current;
+        scrollElement?.scrollTo({ top: scrollElement.scrollHeight, behavior: 'smooth' });
+      }, 50);
     }
   };
 
@@ -1013,7 +1048,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         // Session context
         model: metrics.modelChanges.length > 0 
           ? metrics.modelChanges[metrics.modelChanges.length - 1].to 
-          : 'sonnet', // Default to sonnet
+          : 'opus', // Default to opus
         has_checkpoints: metrics.checkpointCount > 0,
         checkpoint_count: metrics.checkpointCount,
         was_resumed: metrics.wasResumed,
@@ -1221,7 +1256,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       >
         <AnimatePresence>
           {rowVirtualizer.getVirtualItems().map((virtualItem) => {
-            const message = displayableMessages[virtualItem.index];
+            const item = renderItems[virtualItem.index];
+            if (!item) return null;
             return (
               <motion.div
                 key={virtualItem.key}
@@ -1236,11 +1272,23 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                   top: virtualItem.start,
                 }}
               >
-                <StreamMessage 
-                  message={message} 
-                  streamMessages={messages}
-                  onLinkDetected={handleLinkDetected}
-                />
+                {item.kind === "steps" ? (
+                  <ToolStepsGroup
+                    groupKey={item.key}
+                    messages={item.messages}
+                    stepCount={item.stepCount}
+                    toolNames={item.toolNames}
+                    streamMessages={messages}
+                    isActive={isLoading && virtualItem.index === renderItems.length - 1}
+                    onLinkDetected={handleLinkDetected}
+                  />
+                ) : (
+                  <StreamMessage 
+                    message={item.message} 
+                    streamMessages={messages}
+                    onLinkDetected={handleLinkDetected}
+                  />
+                )}
               </motion.div>
             );
           })}

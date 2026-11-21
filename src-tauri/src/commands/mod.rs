@@ -1,5 +1,7 @@
 pub mod agents;
 pub mod claude;
+pub mod conversation_mode;
+pub mod dfo_sessions;
 pub mod mcp;
 pub mod proxy;
 pub mod slash_commands;

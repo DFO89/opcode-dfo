@@ -135,13 +135,15 @@ export async function apiCall<T>(command: string, params?: any): Promise<T> {
   const isWeb = !detectEnvironment();
   
   if (!isWeb) {
-    // Tauri environment - try invoke
+    // Tauri environment: invoke only. Never fall back to web mode here. The
+    // desktop app has no web server, so a fallback would replace the real
+    // backend error with a misleading "WebSocket connection failed".
     console.log(`[Tauri] Calling: ${command}`, params);
     try {
       return await invoke<T>(command, params);
     } catch (error) {
-      console.warn(`[Tauri] invoke failed, falling back to web mode:`, error);
-      // Fall through to web mode
+      console.error(`[Tauri] invoke failed for ${command}:`, error);
+      throw error;
     }
   }
   
@@ -278,6 +280,26 @@ export function isTauriRuntime(): boolean {
 }
 
 /**
+ * Turn any thrown value into a readable message. Tauri invoke rejects with the
+ * backend's error string as-is (not an Error), so handle strings, Errors, and
+ * plain objects alike.
+ */
+export function getErrorMessage(error: unknown): string {
+  if (typeof error === 'string') return error.trim() || 'Unknown error';
+  if (error instanceof Error) return error.message || error.name || 'Unknown error';
+  if (error && typeof error === 'object') {
+    const maybeMessage = (error as { message?: unknown }).message;
+    if (typeof maybeMessage === 'string' && maybeMessage.trim()) return maybeMessage;
+    try {
+      return JSON.stringify(error);
+    } catch {
+      /* fall through */
+    }
+  }
+  return error === undefined || error === null ? 'Unknown error' : String(error);
+}
+
+/**
  * Get environment info for debugging
  */
 export function getEnvironmentInfo() {
@@ -311,7 +333,7 @@ async function handleStreamingCommand<T>(command: string, params?: any): Promise
         command_type: command.replace('_claude_code', ''), // execute, continue, resume
         project_path: params?.projectPath || '',
         prompt: params?.prompt || '',
-        model: params?.model || 'claude-3-5-sonnet-20241022',
+        model: params?.model || 'opus',
         session_id: params?.sessionId,
       };
       

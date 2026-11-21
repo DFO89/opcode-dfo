@@ -55,6 +55,9 @@ pub struct Session {
     pub first_message: Option<String>,
     /// Timestamp of the first user message (if available)
     pub message_timestamp: Option<String>,
+    /// Chat title: latest renamed (custom) title, else the AI title (DFO fork)
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// Represents a message entry in the JSONL file
@@ -843,6 +846,7 @@ fn get_project_sessions_blocking(project_id: String) -> Result<Vec<Session>, Str
                     created_at,
                     first_message,
                     message_timestamp,
+                    title: super::dfo_sessions::read_session_title(&path),
                 });
             }
         }

@@ -60,6 +60,14 @@ interface FloatingPromptInputProps {
    * Extra menu items to display in the prompt bar
    */
   extraMenuItems?: React.ReactNode;
+  /**
+   * Called with the selected model on mount and whenever it changes
+   */
+  onModelChange?: (model: "sonnet" | "opus") => void;
+  /**
+   * Optional slim status bar rendered at the top of the prompt bar
+   */
+  statusBar?: React.ReactNode;
 }
 
 export interface FloatingPromptInputRef {
@@ -171,21 +179,23 @@ type Model = {
   color: string;
 };
 
+// The "opus" and "sonnet" aliases resolve to the latest model of each family.
+// Opus is listed first because it is the default for new chats.
 const MODELS: Model[] = [
   {
-    id: "sonnet",
-    name: "Claude 4 Sonnet",
-    description: "Faster, efficient for most tasks",
+    id: "opus",
+    name: "Claude Opus",
+    description: "Most capable, the default for new chats",
     icon: <Zap className="h-3.5 w-3.5" />,
-    shortName: "S",
+    shortName: "O",
     color: "text-primary"
   },
   {
-    id: "opus",
-    name: "Claude 4 Opus",
-    description: "More capable, better for complex tasks",
+    id: "sonnet",
+    name: "Claude Sonnet",
+    description: "Faster, efficient for most tasks",
     icon: <Zap className="h-3.5 w-3.5" />,
-    shortName: "O",
+    shortName: "S",
     color: "text-primary"
   }
 ];
@@ -206,11 +216,13 @@ const FloatingPromptInputInner = (
     onSend,
     isLoading = false,
     disabled = false,
-    defaultModel = "sonnet",
+    defaultModel = "opus",
     projectPath,
     className,
     onCancel,
     extraMenuItems,
+    onModelChange,
+    statusBar,
   }: FloatingPromptInputProps,
   ref: React.Ref<FloatingPromptInputRef>,
 ) => {
@@ -233,6 +245,11 @@ const FloatingPromptInputInner = (
   const unlistenDragDropRef = useRef<(() => void) | null>(null);
   const [textareaHeight, setTextareaHeight] = useState<number>(48);
   const isIMEComposingRef = useRef(false);
+
+  // Let the parent (status bar) know which model is selected
+  useEffect(() => {
+    onModelChange?.(selectedModel);
+  }, [selectedModel, onModelChange]);
 
   // Expose a method to add images programmatically
   React.useImperativeHandle(
@@ -1075,7 +1092,9 @@ const FloatingPromptInputInner = (
             />
           )}
 
-          <div className="p-3">
+          {statusBar}
+
+          <div className={statusBar ? "px-3 pt-1.5 pb-3" : "p-3"}>
             <div className="flex items-end gap-2">
               {/* Model & Thinking Mode Selectors - Left side, fixed at bottom */}
               <div className="flex items-center gap-1 shrink-0 mb-1">

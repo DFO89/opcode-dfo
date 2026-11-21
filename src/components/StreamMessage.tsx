@@ -1,10 +1,13 @@
-import React, { useState, useEffect } from "react";
-import { 
-  Terminal, 
-  User, 
-  Bot, 
-  AlertCircle, 
-  CheckCircle2
+import React, { useState, useEffect, useRef } from "react";
+import {
+  Terminal,
+  User,
+  Bot,
+  AlertCircle,
+  CheckCircle2,
+  Copy,
+  Check,
+  Info
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -33,7 +36,6 @@ import {
   MultiEditWidget,
   MultiEditResultWidget,
   SystemReminderWidget,
-  SystemInitializedWidget,
   TaskWidget,
   LSResultWidget,
   ThinkingWidget,
@@ -46,12 +48,132 @@ interface StreamMessageProps {
   className?: string;
   streamMessages: ClaudeStreamMessage[];
   onLinkDetected?: (url: string) => void;
+  /** Render without the outer card/avatar (used inside a collapsed tool steps group) */
+  bare?: boolean;
 }
+
+/** Text of a text content block, whatever shape it arrived in */
+const getBlockText = (content: any): string =>
+  typeof content?.text === 'string'
+    ? content.text
+    : (content?.text?.text || JSON.stringify(content?.text || content));
+
+/** "$0.18 · 32.8s · 19 turns" for a result message; empty string if nothing to show */
+const formatResultStats = (message: ClaudeStreamMessage): string => {
+  const parts: string[] = [];
+  const cost = typeof message.total_cost_usd === 'number' ? message.total_cost_usd : message.cost_usd;
+  if (typeof cost === 'number') {
+    parts.push(`$${cost > 0 && cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`);
+  }
+  if (typeof message.duration_ms === 'number') {
+    const seconds = message.duration_ms / 1000;
+    if (seconds < 60) {
+      parts.push(`${seconds.toFixed(1)}s`);
+    } else {
+      const minutes = Math.floor(seconds / 60);
+      parts.push(`${minutes}m ${Math.round(seconds - minutes * 60)}s`);
+    }
+  }
+  if (typeof message.num_turns === 'number') {
+    parts.push(`${message.num_turns} ${message.num_turns === 1 ? 'turn' : 'turns'}`);
+  }
+  return parts.join(' · ');
+};
+
+/**
+ * The result event repeats the final reply. Only show its text when no
+ * assistant text was rendered since the last user prompt (e.g. local commands).
+ */
+const replyAlreadyShown = (result: ClaudeStreamMessage, all: ClaudeStreamMessage[]): boolean => {
+  const idx = all.indexOf(result);
+  if (idx === -1) return true;
+  for (let i = idx - 1; i >= 0; i--) {
+    const m = all[i];
+    if (m.type === 'result') return false;
+    if (m.parent_tool_use_id || m.isSidechain) continue;
+    // History entries can carry user content as a plain string
+    const content: any = m.message?.content;
+    if (m.type === 'assistant' && Array.isArray(content)) {
+      if (content.some((c: any) => c?.type === 'text' && getBlockText(c).trim() !== '')) return true;
+    }
+    if (m.type === 'user' && !m.isMeta) {
+      if (typeof content === 'string' && content.trim() !== '') return false;
+      if (Array.isArray(content) && content.some((c: any) => c?.type === 'text')) return false;
+    }
+  }
+  return false;
+};
+
+/** Plain-language reason for an error result that carries no text */
+const describeErrorSubtype = (subtype?: string): string => {
+  if (subtype === 'error_max_turns') return 'Stopped after reaching the maximum number of turns.';
+  if (subtype === 'error_during_execution') return 'An error occurred during execution.';
+  return subtype ? subtype.replace(/_/g, ' ') : 'Unknown error.';
+};
+
+/**
+ * Small copy button for an assistant reply. Copies the markdown source.
+ */
+const CopyReplyButton: React.FC<{ text: string }> = ({ text }) => {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      // Fallback for webviews without async clipboard access
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch (err) {
+        console.error('Failed to copy reply:', err);
+      }
+    }
+    if (!ok) return;
+    setCopied(true);
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      title={copied ? "Copied" : "Copy reply"}
+      aria-label={copied ? "Copied" : "Copy reply"}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+        copied ? "opacity-100" : "opacity-0 group-hover/reply:opacity-100"
+      )}
+    >
+      {copied ? (
+        <>
+          <Check className="h-3.5 w-3.5 text-green-500" />
+          <span>Copied</span>
+        </>
+      ) : (
+        <Copy className="h-3.5 w-3.5" />
+      )}
+    </button>
+  );
+};
 
 /**
  * Component to render a single Claude Code stream message
  */
-const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, className, streamMessages, onLinkDetected }) => {
+const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, className, streamMessages, onLinkDetected, bare = false }) => {
   // State to track tool results mapped by tool call ID
   const [toolResults, setToolResults] = useState<Map<string, any>>(new Map());
   
@@ -82,7 +204,56 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
     if (!toolId) return null;
     return toolResults.get(toolId) || null;
   };
-  
+
+  // Markdown with syntax-highlighted code blocks
+  const renderMarkdown = (text: string, key?: React.Key) => (
+    <div key={key} className="prose prose-sm dark:prose-invert max-w-none">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          code({ node, inline, className, children, ...props }: any) {
+            const match = /language-(\w+)/.exec(className || '');
+            return !inline && match ? (
+              <SyntaxHighlighter
+                style={syntaxTheme}
+                language={match[1]}
+                PreTag="div"
+                {...props}
+              >
+                {String(children).replace(/\n$/, '')}
+              </SyntaxHighlighter>
+            ) : (
+              <code className={className} {...props}>
+                {children}
+              </code>
+            );
+          }
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+
+  // Assistant reply card with a hover copy button at the bottom-right
+  const renderReplyCard = (body: React.ReactNode, copyText: string, cardClassName?: string) => (
+    <Card className={cn("group/reply border-primary/20 bg-primary/5", cardClassName)}>
+      <CardContent className="p-4">
+        <div className="flex items-start gap-3">
+          <Bot className="h-5 w-5 text-primary mt-0.5" />
+          <div className="flex-1 space-y-2 min-w-0">
+            {body}
+            {copyText && (
+              <div className="flex justify-end -mb-2 -mr-2">
+                <CopyReplyButton text={copyText} />
+              </div>
+            )}
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+
   try {
     // Skip rendering for meta messages that don't have meaningful content
     if (message.isMeta && !message.leafUuid && !message.summary) {
@@ -94,67 +265,52 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
       return <SummaryWidget summary={message.summary} leafUuid={message.leafUuid} />;
     }
 
-    // System initialization message
-    if (message.type === "system" && message.subtype === "init") {
+    // System events: the init card (session ID, model, tools, MCP list) is
+    // hidden. Only short notices Opcode adds itself (e.g. cancel) show, as one line.
+    if (message.type === "system") {
+      const notice = message.subtype !== "init" && typeof message.result === "string" ? message.result.trim() : "";
+      if (!notice) return null;
+      const isErrorNotice = message.subtype === "error";
       return (
-        <SystemInitializedWidget
-          sessionId={message.session_id}
-          model={message.model}
-          cwd={message.cwd}
-          tools={message.tools}
-        />
+        <div className={cn(
+          "flex items-start gap-1.5 px-1 text-xs",
+          isErrorNotice ? "text-destructive" : "text-muted-foreground",
+          className
+        )}>
+          {isErrorNotice ? (
+            <AlertCircle className="h-3.5 w-3.5 mt-px shrink-0" />
+          ) : (
+            <Info className="h-3.5 w-3.5 mt-px shrink-0" />
+          )}
+          <span className="whitespace-pre-wrap">{notice}</span>
+        </div>
       );
     }
 
     // Assistant message
     if (message.type === "assistant" && message.message) {
       const msg = message.message;
-      
+      const blocks: any[] = Array.isArray(msg.content) ? msg.content : [];
+
+      // Full markdown source of this reply (all text blocks), for the copy button
+      const replyText = blocks
+        .filter((c: any) => c?.type === "text")
+        .map(getBlockText)
+        .filter((t: string) => t.trim() !== '')
+        .join('\n\n');
+      const hasToolUse = blocks.some((c: any) => c?.type === "tool_use");
+      // Thinking-only messages render as one compact row, no card
+      const thinkingOnly = !replyText && !hasToolUse && blocks.some((c: any) => c?.type === "thinking");
+
       let renderedSomething = false;
-      
-      const renderedCard = (
-        <Card className={cn("border-primary/20 bg-primary/5", className)}>
-          <CardContent className="p-4">
-            <div className="flex items-start gap-3">
-              <Bot className="h-5 w-5 text-primary mt-0.5" />
-              <div className="flex-1 space-y-2 min-w-0">
-                {msg.content && Array.isArray(msg.content) && msg.content.map((content: any, idx: number) => {
+
+      const renderedBlocks = (
+        <>
+                {blocks.map((content: any, idx: number) => {
                   // Text content - render as markdown
                   if (content.type === "text") {
-                    // Ensure we have a string to render
-                    const textContent = typeof content.text === 'string' 
-                      ? content.text 
-                      : (content.text?.text || JSON.stringify(content.text || content));
-                    
                     renderedSomething = true;
-                    return (
-                      <div key={idx} className="prose prose-sm dark:prose-invert max-w-none">
-                        <ReactMarkdown
-                          remarkPlugins={[remarkGfm]}
-                          components={{
-                            code({ node, inline, className, children, ...props }: any) {
-                              const match = /language-(\w+)/.exec(className || '');
-                              return !inline && match ? (
-                                <SyntaxHighlighter
-                                  style={syntaxTheme}
-                                  language={match[1]}
-                                  PreTag="div"
-                                  {...props}
-                                >
-                                  {String(children).replace(/\n$/, '')}
-                                </SyntaxHighlighter>
-                              ) : (
-                                <code className={className} {...props}>
-                                  {children}
-                                </code>
-                              );
-                            }
-                          }}
-                        >
-                          {textContent}
-                        </ReactMarkdown>
-                      </div>
-                    );
+                    return renderMarkdown(getBlockText(content), idx);
                   }
                   
                   // Thinking content - render with ThinkingWidget
@@ -299,20 +455,26 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
                   
                   return null;
                 })}
-                
-                {msg.usage && (
-                  <div className="text-xs text-muted-foreground mt-2">
-                    Tokens: {msg.usage.input_tokens} in, {msg.usage.output_tokens} out
-                  </div>
-                )}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+        </>
       );
-      
+
       if (!renderedSomething) return null;
-      return renderedCard;
+
+      // Inside a tool steps group, or a thinking-only message: no card or avatar
+      if (bare || thinkingOnly) {
+        return (
+          <div className={cn("group/reply space-y-2 min-w-0", className)}>
+            {renderedBlocks}
+            {replyText && (
+              <div className="flex justify-end">
+                <CopyReplyButton text={replyText} />
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      return renderReplyCard(renderedBlocks, replyText, className);
     }
 
     // User message - handle both nested and direct content structures
@@ -324,12 +486,8 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
       const msg = message.message || message;
       
       let renderedSomething = false;
-      
-      const renderedCard = (
-        <Card className={cn("border-muted-foreground/20 bg-muted/20", className)}>
-          <CardContent className="p-4">
-            <div className="flex items-start gap-3">
-              <User className="h-5 w-5 text-muted-foreground mt-0.5" />
+
+      const userBody = (
               <div className="flex-1 space-y-2 min-w-0">
                 {/* Handle content that is a simple string (e.g. from user commands) */}
                 {(typeof msg.content === 'string' || (msg.content && !Array.isArray(msg.content))) && (
@@ -358,9 +516,9 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
                       return <CommandOutputWidget output={output} onLinkDetected={onLinkDetected} />;
                     }
                     
-                    // Otherwise render as plain text
+                    // Otherwise render as plain text (pre-wrap keeps the user's line breaks)
                     return (
-                      <div className="text-sm">
+                      <div className="text-sm whitespace-pre-wrap">
                         {contentStr}
                       </div>
                     );
@@ -618,7 +776,7 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
                     
                     renderedSomething = true;
                     return (
-                      <div key={idx} className="text-sm">
+                      <div key={idx} className="text-sm whitespace-pre-wrap">
                         {textContent}
                       </div>
                     );
@@ -627,89 +785,76 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
                   return null;
                 })}
               </div>
+      );
+      if (!renderedSomething) return null;
+
+      // Inside a tool steps group: show the tool result without the user card
+      if (bare) {
+        return <div className={cn("min-w-0", className)}>{userBody}</div>;
+      }
+
+      return (
+        <Card className={cn("border-muted-foreground/20 bg-muted/20", className)}>
+          <CardContent className="p-4">
+            <div className="flex items-start gap-3">
+              <User className="h-5 w-5 text-muted-foreground mt-0.5" />
+              {userBody}
             </div>
           </CardContent>
         </Card>
       );
-      if (!renderedSomething) return null;
-      return renderedCard;
     }
 
-    // Result message - render with markdown
+    // Result message: the reply text was already shown by the assistant
+    // message, so this is just one muted stats line (or a clear error card)
     if (message.type === "result") {
       const isError = message.is_error || message.subtype?.includes("error");
-      
-      return (
-        <Card className={cn(
-          isError ? "border-destructive/20 bg-destructive/5" : "border-green-500/20 bg-green-500/5",
-          className
-        )}>
-          <CardContent className="p-4">
-            <div className="flex items-start gap-3">
-              {isError ? (
+      const stats = formatResultStats(message);
+      const resultText = typeof message.result === 'string' ? message.result.trim() : '';
+
+      if (isError) {
+        const errorList: string[] = Array.isArray(message.errors)
+          ? message.errors.map((e: any) => (typeof e === 'string' ? e : JSON.stringify(e)))
+          : [];
+        const errorText = message.error
+          ? (typeof message.error === 'string' ? message.error : JSON.stringify(message.error))
+          : '';
+        return (
+          <Card className={cn("border-destructive/20 bg-destructive/5", className)}>
+            <CardContent className="p-4">
+              <div className="flex items-start gap-3">
                 <AlertCircle className="h-5 w-5 text-destructive mt-0.5" />
-              ) : (
-                <CheckCircle2 className="h-5 w-5 text-green-500 mt-0.5" />
-              )}
-              <div className="flex-1 space-y-2">
-                <h4 className="font-semibold text-sm">
-                  {isError ? "Execution Failed" : "Execution Complete"}
-                </h4>
-                
-                {message.result && (
-                  <div className="prose prose-sm dark:prose-invert max-w-none">
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm]}
-                      components={{
-                        code({ node, inline, className, children, ...props }: any) {
-                          const match = /language-(\w+)/.exec(className || '');
-                          return !inline && match ? (
-                            <SyntaxHighlighter
-                              style={syntaxTheme}
-                              language={match[1]}
-                              PreTag="div"
-                              {...props}
-                            >
-                              {String(children).replace(/\n$/, '')}
-                            </SyntaxHighlighter>
-                          ) : (
-                            <code className={className} {...props}>
-                              {children}
-                            </code>
-                          );
-                        }
-                      }}
-                    >
-                      {message.result}
-                    </ReactMarkdown>
-                  </div>
-                )}
-                
-                {message.error && (
-                  <div className="text-sm text-destructive">{message.error}</div>
-                )}
-                
-                <div className="text-xs text-muted-foreground space-y-1 mt-2">
-                  {(message.cost_usd !== undefined || message.total_cost_usd !== undefined) && (
-                    <div>Cost: ${((message.cost_usd || message.total_cost_usd)!).toFixed(4)} USD</div>
+                <div className="flex-1 space-y-2 min-w-0">
+                  <h4 className="font-semibold text-sm text-destructive">Execution Failed</h4>
+                  {resultText && renderMarkdown(resultText)}
+                  {errorText && (
+                    <div className="text-sm text-destructive whitespace-pre-wrap">{errorText}</div>
                   )}
-                  {message.duration_ms !== undefined && (
-                    <div>Duration: {(message.duration_ms / 1000).toFixed(2)}s</div>
+                  {errorList.map((err, i) => (
+                    <div key={i} className="text-sm text-destructive whitespace-pre-wrap">{err}</div>
+                  ))}
+                  {!resultText && !errorText && errorList.length === 0 && (
+                    <div className="text-sm text-destructive">{describeErrorSubtype(message.subtype)}</div>
                   )}
-                  {message.num_turns !== undefined && (
-                    <div>Turns: {message.num_turns}</div>
-                  )}
-                  {message.usage && (
-                    <div>
-                      Total tokens: {message.usage.input_tokens + message.usage.output_tokens} 
-                      ({message.usage.input_tokens} in, {message.usage.output_tokens} out)
-                    </div>
-                  )}
+                  {stats && <div className="text-xs text-muted-foreground">{stats}</div>}
                 </div>
               </div>
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        );
+      }
+
+      // Fallback: if no assistant text was shown for this turn, show the result text once
+      const showResultText = resultText !== '' && !replyAlreadyShown(message, streamMessages);
+      if (!showResultText && !stats) return null;
+
+      return (
+        <div className={cn("space-y-2", className)}>
+          {showResultText && renderReplyCard(renderMarkdown(resultText), resultText)}
+          {stats && (
+            <div className="px-1 text-xs text-muted-foreground">{stats}</div>
+          )}
+        </div>
       );
     }
 

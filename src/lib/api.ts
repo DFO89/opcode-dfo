@@ -51,6 +51,8 @@ export interface Session {
   first_message?: string;
   /** Timestamp of the first user message (if available) */
   message_timestamp?: string;
+  /** Chat title: latest renamed (custom) title, else the AI title (DFO fork) */
+  title?: string | null;
 }
 
 /**
@@ -1044,6 +1046,22 @@ export const api = {
    */
   async resumeClaudeCode(projectPath: string, sessionId: string, prompt: string, model: string): Promise<void> {
     return apiCall("resume_claude_code", { projectPath, sessionId, prompt, model });
+  },
+
+  /**
+   * Reads whether Conversation Mode (TTS voice playback) is on, i.e. whether
+   * %USERPROFILE%\conversation_mode.flag exists. Desktop only.
+   */
+  async getConversationMode(): Promise<boolean> {
+    return apiCall<boolean>("get_conversation_mode");
+  },
+
+  /**
+   * Turns Conversation Mode on or off by creating or deleting the flag file.
+   * @returns The resulting state, read back from disk
+   */
+  async setConversationMode(on: boolean): Promise<boolean> {
+    return apiCall<boolean>("set_conversation_mode", { on });
   },
 
   /**
