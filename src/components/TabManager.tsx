@@ -5,6 +5,8 @@ import { useTabState } from '@/hooks/useTabState';
 import { Tab, useTabContext } from '@/contexts/TabContext';
 import { cn } from '@/lib/utils';
 import { useTrackEvent } from '@/hooks';
+import { getDefaultProjectPath } from '@/lib/dfoHome';
+import { getProjectFolderName } from '@/lib/dfoSessions';
 
 interface TabItemProps {
   tab: Tab;
@@ -155,6 +157,20 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
   // Analytics tracking
   const trackEvent = useTrackEvent();
 
+  // DFO fork: "+" and Ctrl+T start a chat in the default project (ClaudeVault).
+  // Other folders: Back to the home page, then pick or open a project.
+  const openNewChat = async () => {
+    if (!canAddTab()) return;
+    const path = await getDefaultProjectPath();
+    if (path) {
+      createChatTab(undefined, getProjectFolderName(path) || 'New chat', path);
+      trackEvent.tabCreated('chat');
+    } else {
+      createProjectsTab();
+      trackEvent.tabCreated('projects');
+    }
+  };
+
   // Listen for tab switch events
   useEffect(() => {
     const handleSwitchToTab = (event: CustomEvent) => {
@@ -171,8 +187,7 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
   // Listen for keyboard shortcut events
   useEffect(() => {
     const handleCreateTab = () => {
-      createProjectsTab();
-      trackEvent.tabCreated('projects');
+      openNewChat();
     };
 
     const handleCloseTab = async () => {
@@ -279,10 +294,7 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
   };
 
   const handleNewTab = () => {
-    if (canAddTab()) {
-      createProjectsTab();
-      trackEvent.tabCreated('projects');
-    }
+    openNewChat();
   };
 
   const scrollTabs = (direction: 'left' | 'right') => {
@@ -369,7 +381,7 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
                 ? "hover:bg-muted/60 text-muted-foreground hover:text-foreground"
                 : "opacity-50 cursor-not-allowed text-muted-foreground"
             )}
-            title={canAddTab() ? "New project (Ctrl+T)" : "Maximum tabs reached"}
+            title={canAddTab() ? "New chat in ClaudeVault (Ctrl+T)" : "Maximum tabs reached"}
           >
             <Plus className="w-4 h-4" />
           </motion.button>

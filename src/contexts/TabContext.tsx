@@ -13,7 +13,8 @@ export interface Tab {
   agentRunId?: string; // for agent tabs
   agentData?: any; // for agent-execution tabs
   claudeFileId?: string; // for claude-file tabs
-  initialProjectPath?: string; // for chat tabs
+  initialProjectPath?: string; // for chat tabs; for projects tabs, the project to show
+  homeRequest?: number; // DFO fork: bumped to make a projects tab re-open initialProjectPath
   projectPath?: string; // for agent-execution tabs
   status: 'active' | 'idle' | 'running' | 'complete' | 'error';
   hasUnsavedChanges: boolean;
@@ -52,8 +53,14 @@ interface TabContextType {
   canGoBack: boolean;
   /** Title of the place goBack() would return to */
   backTitle: string | null;
-  /** Return to the previously active chat/tab/view */
+  /** Return to the previously active chat/tab/view (from a chat: the home page) */
   goBack: () => void;
+  /** True when goForward() has somewhere to go */
+  canGoForward: boolean;
+  /** Title of the place goForward() would return to */
+  forwardTitle: string | null;
+  /** Undo the last goBack() */
+  goForward: () => void;
   /** Drop a chat from the navigation history (e.g. after it was deleted) */
   forgetSessionInHistory: (sessionId: string) => void;
 }
@@ -100,21 +107,96 @@ const isEntryRestorable = (entry: NavEntry, tabs: Tab[]): boolean => {
   return false;
 };
 
-/** Most recent restorable entry before the current one. */
-const findBackTarget = (history: NavEntry[], tabs: Tab[]): { index: number; entry: NavEntry } | null => {
-  for (let i = history.length - 2; i >= 0; i--) {
-    if (isEntryRestorable(history[i], tabs)) {
-      return { index: i, entry: history[i] };
+/**
+ * DFO fork: browser-style navigation. `entries` is the trail of places,
+ * `index` the one being shown; entries after it are the "forward" places.
+ */
+interface NavState {
+  entries: NavEntry[];
+  index: number;
+}
+
+type NavTarget =
+  | { kind: 'history'; index: number; entry: NavEntry; title: string }
+  // Back from a chat goes to the home page: an open projects tab, or a new one
+  | { kind: 'home'; homeTabId: string | null; projectPath?: string; title: string };
+
+const EMPTY_NAV: NavState = { entries: [], index: -1 };
+
+/** Nearest restorable entry from `start`, stepping by `step` (-1 back, +1 forward). */
+const findRestorable = (nav: NavState, tabs: Tab[], start: number, step: -1 | 1): { index: number; entry: NavEntry } | null => {
+  for (let i = start; i >= 0 && i < nav.entries.length; i += step) {
+    if (isEntryRestorable(nav.entries[i], tabs)) {
+      return { index: i, entry: nav.entries[i] };
     }
   }
   return null;
 };
 
+/** Folder name of a project path, for tooltips (either slash style). */
+const folderName = (path?: string): string => {
+  if (!path) return '';
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || path;
+};
+
+/** Where Back goes. From a chat it is always the home page (projects/chats list). */
+const findBackTarget = (nav: NavState, tabs: Tab[], activeTab: Tab | undefined): NavTarget | null => {
+  const previous = findRestorable(nav, tabs, nav.index - 1, -1);
+  if (activeTab?.type === 'chat') {
+    if (previous && previous.entry.type === 'projects') {
+      return { kind: 'history', ...previous, title: previous.entry.title };
+    }
+    // Prefer the projects tab visited most recently, else any projects tab
+    let home: Tab | undefined;
+    for (let i = nav.index - 1; i >= 0 && !home; i--) {
+      const entry = nav.entries[i];
+      if (entry.type !== 'projects') continue;
+      home = tabs.find(t => t.id === entry.tabId && t.type === 'projects');
+    }
+    home = home || tabs.find(t => t.type === 'projects');
+    if (!home && tabs.length >= MAX_TABS) {
+      return previous ? { kind: 'history', ...previous, title: previous.entry.title } : null;
+    }
+    const projectPath = activeTab.initialProjectPath || activeTab.sessionData?.project_path;
+    return {
+      kind: 'home',
+      homeTabId: home ? home.id : null,
+      projectPath,
+      title: folderName(projectPath) || (home ? home.title : 'Projects'),
+    };
+  }
+  return previous ? { kind: 'history', ...previous, title: previous.entry.title } : null;
+};
+
+/** Where Forward goes: the next restorable place after the current one. */
+const findForwardTarget = (nav: NavState, tabs: Tab[]): { index: number; entry: NavEntry } | null =>
+  findRestorable(nav, tabs, nav.index + 1, 1);
+
+/** Keeps the entries `keep` accepts; the index follows the current place. */
+const filterNav = (prev: NavState, keep: (e: NavEntry) => boolean): NavState => {
+  const entries: NavEntry[] = [];
+  let index = -1;
+  prev.entries.forEach((entry, i) => {
+    if (!keep(entry)) return;
+    entries.push(entry);
+    if (i <= prev.index) index = entries.length - 1;
+  });
+  return { entries, index: entries.length > 0 ? Math.max(index, 0) : -1 };
+};
+
+/** Caps the trail at MAX_HISTORY, dropping the oldest places. */
+const capNav = (nav: NavState): NavState => {
+  const overflow = nav.entries.length - MAX_HISTORY;
+  if (overflow <= 0) return nav;
+  return { entries: nav.entries.slice(overflow), index: Math.max(nav.index - overflow, 0) };
+};
+
 export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
-  // Navigation history, most recent last. Each place appears once (MRU order).
-  const [history, setHistory] = useState<NavEntry[]>([]);
+  // Navigation trail (DFO fork): places in visit order plus the current index
+  const [nav, setNav] = useState<NavState>(EMPTY_NAV);
   const isInitialized = useRef(false);
   const saveTimeoutRef = useRef<NodeJS.Timeout>();
 
@@ -177,20 +259,28 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return tab;
       }));
       
-      setTabs(restoredTabs);
-      setActiveTabId(savedActiveTabId);
+      // DFO fork: always open on the home page (it shows ClaudeVault's chats).
+      // The chat that was open last stays one Forward click away.
+      let home = restoredTabs.find(tab => tab.type === 'projects');
+      let startTabs = restoredTabs;
+      if (home) {
+        // Forget the project a previous Back showed: start on the default one
+        const fresh: Tab = { ...home, initialProjectPath: undefined, homeRequest: undefined };
+        startTabs = restoredTabs.map(tab => (tab.id === fresh.id ? fresh : tab));
+        home = fresh;
+      } else {
+        home = createHomeTab(0);
+        startTabs = [home, ...restoredTabs].map((tab, index) => ({ ...tab, order: index }));
+      }
+      const lastTab = startTabs.find(tab => tab.id === savedActiveTabId);
+      setTabs(startTabs);
+      setActiveTabId(home.id);
+      if (lastTab && lastTab.id !== home.id) {
+        setNav({ entries: [toNavEntry(home), toNavEntry(lastTab)], index: 0 });
+      }
     } else {
       // Create default projects tab if no saved tabs
-      const defaultTab: Tab = {
-        id: generateTabId(),
-        type: 'projects',
-        title: 'Projects',
-        status: 'idle',
-        hasUnsavedChanges: false,
-        order: 0,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      };
+      const defaultTab = createHomeTab(0);
       setTabs([defaultTab]);
       setActiveTabId(defaultTab.id);
     }
@@ -244,33 +334,55 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `tab-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
   };
 
-  // Record navigation: every change of the active place goes on the history.
+  /** A projects tab (the home page). */
+  function createHomeTab(order: number, projectPath?: string): Tab {
+    const now = new Date();
+    return {
+      id: generateTabId(),
+      type: 'projects',
+      title: 'Projects',
+      initialProjectPath: projectPath,
+      status: 'idle',
+      hasUnsavedChanges: false,
+      order,
+      icon: 'folder',
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  // Record navigation (DFO fork): a new place drops the forward entries and
+  // is added after the current one. Back/Forward move the index first, so when
+  // they activate a tab it already matches the current entry.
   const activeTabForHistory = activeTabId ? tabs.find(tab => tab.id === activeTabId) : undefined;
   const activeLocationKey = activeTabForHistory ? getLocationKey(activeTabForHistory) : null;
   useEffect(() => {
     if (!activeTabForHistory) return;
     const entry = toNavEntry(activeTabForHistory);
-    setHistory(prev => {
-      const top = prev[prev.length - 1];
-      if (top && top.key === entry.key) {
-        // Same place: just refresh the snapshot (title, session data, tab id)
+    setNav(prev => {
+      const current = prev.entries[prev.index];
+      // Same place, or the same chat tab whose session id just arrived or
+      // changed: refresh the snapshot instead of adding a phantom place
+      const samePlace = current && (
+        current.key === entry.key ||
+        (current.tabId === entry.tabId && current.type === 'chat' && entry.type === 'chat')
+      );
+      if (current && samePlace) {
         if (
-          top.tabId === entry.tabId &&
-          top.title === entry.title &&
-          top.sessionData === entry.sessionData &&
-          top.initialProjectPath === entry.initialProjectPath
+          current.key === entry.key &&
+          current.tabId === entry.tabId &&
+          current.title === entry.title &&
+          current.sessionData === entry.sessionData &&
+          current.initialProjectPath === entry.initialProjectPath
         ) {
           return prev;
         }
-        return [...prev.slice(0, -1), entry];
+        const entries = [...prev.entries];
+        entries[prev.index] = entry;
+        return { entries, index: prev.index };
       }
-      let base = prev;
-      // A new chat that just got its session id is still the same place
-      if (top && top.tabId === entry.tabId && top.type === 'chat' && !top.sessionId && entry.type === 'chat') {
-        base = prev.slice(0, -1);
-      }
-      const next = [...base.filter(e => e.key !== entry.key), entry];
-      return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
+      const entries = [...prev.entries.slice(0, prev.index + 1), entry];
+      return capNav({ entries, index: entries.length - 1 });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -280,54 +392,109 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeTabForHistory?.initialProjectPath,
   ]);
 
-  const backTarget = useMemo(() => findBackTarget(history, tabs), [history, tabs]);
+  const backTarget = useMemo(
+    () => findBackTarget(nav, tabs, activeTabForHistory),
+    [nav, tabs, activeTabForHistory]
+  );
+  const forwardTarget = useMemo(() => findForwardTarget(nav, tabs), [nav, tabs]);
+
+  /** Tab id that shows a history entry, reopening a closed chat if needed. */
+  const resolveDestination = (entry: NavEntry): string | null => {
+    const sameTab = tabs.find(t => t.id === entry.tabId);
+    if (sameTab && getLocationKey(sameTab) === entry.key) return sameTab.id;
+    if (entry.type !== 'chat' || !entry.sessionId) return null;
+    const openTab = tabs.find(t => t.type === 'chat' && t.sessionId === entry.sessionId);
+    if (openTab) return openTab.id;
+    // The chat's tab was closed or reused: reopen it in a new tab
+    const sessionData = resolveEntrySession(entry);
+    if (!sessionData || tabs.length >= MAX_TABS) return null;
+    const now = new Date();
+    const reopened: Tab = {
+      id: generateTabId(),
+      type: 'chat',
+      title: entry.title,
+      sessionId: entry.sessionId,
+      sessionData,
+      initialProjectPath: entry.initialProjectPath || sessionData.project_path,
+      status: 'idle',
+      hasUnsavedChanges: false,
+      order: tabs.length,
+      icon: 'message-square',
+      createdAt: now,
+      updatedAt: now,
+    };
+    setTabs(prev => [...prev, reopened]);
+    return reopened.id;
+  };
 
   const goBack = useCallback(() => {
-    const target = findBackTarget(history, tabs);
+    const target = findBackTarget(nav, tabs, activeTabForHistory);
     if (!target) return;
-    const { index, entry } = target;
 
-    let destinationId: string | null = null;
-    const sameTab = tabs.find(t => t.id === entry.tabId);
-    if (sameTab && getLocationKey(sameTab) === entry.key) {
-      destinationId = sameTab.id;
-    } else if (entry.type === 'chat' && entry.sessionId) {
-      const openTab = tabs.find(t => t.type === 'chat' && t.sessionId === entry.sessionId);
-      if (openTab) {
-        destinationId = openTab.id;
-      } else {
-        // The chat's tab was closed or reused: reopen it in a new tab
-        const sessionData = resolveEntrySession(entry);
-        if (sessionData && tabs.length < MAX_TABS) {
-          const now = new Date();
-          const reopened: Tab = {
-            id: generateTabId(),
-            type: 'chat',
-            title: entry.title,
-            sessionId: entry.sessionId,
-            sessionData,
-            initialProjectPath: entry.initialProjectPath || sessionData.project_path,
-            status: 'idle',
-            hasUnsavedChanges: false,
-            order: tabs.length,
-            icon: 'message-square',
-            createdAt: now,
-            updatedAt: now,
-          };
-          setTabs(prev => [...prev, reopened]);
-          destinationId = reopened.id;
-        }
+    // Leaving a chat for the home page: show that chat's project (fresh list)
+    const leavingChat = activeTabForHistory?.type === 'chat';
+    const chatProjectPath = leavingChat
+      ? activeTabForHistory?.initialProjectPath || activeTabForHistory?.sessionData?.project_path
+      : undefined;
+
+    if (target.kind === 'history') {
+      const destinationId = resolveDestination(target.entry);
+      if (!destinationId) return;
+      if (chatProjectPath && target.entry.type === 'projects') {
+        setTabs(prev => prev.map(t => (
+          t.id === destinationId
+            ? { ...t, initialProjectPath: chatProjectPath, homeRequest: Date.now(), updatedAt: new Date() }
+            : t
+        )));
       }
+      setNav(prev => ({ ...prev, index: target.index }));
+      setActiveTabId(destinationId);
+      return;
     }
 
+    // Home page: reuse a projects tab or open one next to the chat. The chat
+    // stays open in its tab, so Forward returns to it as it was.
+    let home = target.homeTabId ? tabs.find(t => t.id === target.homeTabId) : undefined;
+    if (home) {
+      if (target.projectPath) {
+        const shown = { ...home, initialProjectPath: target.projectPath, homeRequest: Date.now(), updatedAt: new Date() };
+        setTabs(prev => prev.map(t => (t.id === shown.id ? shown : t)));
+        home = shown;
+      }
+    } else {
+      const chatIndex = tabs.findIndex(t => t.id === activeTabId);
+      const insertAt = chatIndex >= 0 ? chatIndex + 1 : tabs.length;
+      home = createHomeTab(insertAt, target.projectPath);
+      const created = home;
+      setTabs(prev => {
+        const next = [...prev];
+        next.splice(Math.min(insertAt, next.length), 0, created);
+        return next.map((t, index) => ({ ...t, order: index }));
+      });
+    }
+    const homeEntry = toNavEntry(home);
+    // Put home just before the chat: Back lands on it, Forward returns to the chat
+    setNav(prev => {
+      const index = Math.max(prev.index, 0);
+      const entries = [...prev.entries.slice(0, index), homeEntry, ...prev.entries.slice(index)];
+      return capNav({ entries, index });
+    });
+    setActiveTabId(home.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav, tabs, activeTabForHistory, activeTabId]);
+
+  const goForward = useCallback(() => {
+    const target = findForwardTarget(nav, tabs);
+    if (!target) return;
+    const destinationId = resolveDestination(target.entry);
     if (!destinationId) return;
-    // Drop the places after the target (browser-style back, no forward)
-    setHistory(prev => prev.slice(0, index + 1));
+    setNav(prev => ({ ...prev, index: target.index }));
     setActiveTabId(destinationId);
-  }, [history, tabs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav, tabs]);
 
   const forgetSessionInHistory = useCallback((sessionId: string) => {
-    setHistory(prev => prev.filter(e => e.sessionId !== sessionId));
+    setNav(prev => filterNav(prev, e => e.sessionId !== sessionId));
   }, []);
 
   const addTab = useCallback((tabData: Omit<Tab, 'id' | 'order' | 'createdAt' | 'updatedAt'>): string => {
@@ -350,7 +517,7 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const removeTab = useCallback((id: string) => {
     // Views in a closed tab are gone; chats stay so "back" can reopen them
-    setHistory(prev => prev.filter(e => e.tabId !== id || (e.type === 'chat' && !!e.sessionId)));
+    setNav(prev => filterNav(prev, e => e.tabId !== id || (e.type === 'chat' && !!e.sessionId)));
     setTabs(prevTabs => {
       const filteredTabs = prevTabs.filter(tab => tab.id !== id);
       
@@ -410,7 +577,7 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeAllTabs = useCallback(() => {
     setTabs([]);
     setActiveTabId(null);
-    setHistory([]);
+    setNav(EMPTY_NAV);
     TabPersistenceService.clearTabs();
   }, []);
 
@@ -430,8 +597,11 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     closeAllTabs,
     getTabsByType,
     canGoBack: backTarget !== null,
-    backTitle: backTarget ? backTarget.entry.title : null,
+    backTitle: backTarget ? backTarget.title : null,
     goBack,
+    canGoForward: forwardTarget !== null,
+    forwardTitle: forwardTarget ? forwardTarget.entry.title : null,
+    goForward,
     forgetSessionInHistory
   };
 
