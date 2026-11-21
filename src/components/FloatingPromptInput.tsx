@@ -918,7 +918,7 @@ const FloatingPromptInputInner = (
                 onPaste={handlePaste}
                 placeholder="Type your message..."
                 className="min-h-[200px] resize-none"
-                style={{ fontFamily: "var(--dfo-prompt-font, inherit)" }}
+                style={{ fontFamily: "var(--dfo-prompt-font, inherit)", color: "var(--dfo-prompt-text, inherit)" }}
                 disabled={disabled}
                 onDragEnter={handleDrag}
                 onDragLeave={handleDrag}
@@ -1258,7 +1258,8 @@ const FloatingPromptInputInner = (
                   style={{
                     height: `${textareaHeight}px`,
                     overflowY: textareaHeight >= 240 ? 'auto' : 'hidden',
-                    fontFamily: "var(--dfo-prompt-font, inherit)"
+                    fontFamily: "var(--dfo-prompt-font, inherit)",
+                    color: "var(--dfo-prompt-text, inherit)"
                   }}
                 />
 

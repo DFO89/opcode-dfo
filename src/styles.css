@@ -562,6 +562,18 @@ html.is-macos body {
   line-height: 1.75;
 }
 
+/* DFO conversation text: separate font and color for Claude's replies and
+   your sent messages. Unset variables fall back to the normal theme text. */
+.prose.dfo-assistant-text,
+.dfo-assistant-text {
+  color: var(--dfo-assistant-text, var(--color-foreground));
+  font-family: var(--dfo-assistant-font, inherit);
+}
+.dfo-user-text {
+  color: var(--dfo-user-text, inherit);
+  font-family: var(--dfo-user-font, inherit);
+}
+
 .prose-sm {
   font-size: 0.875rem;
   line-height: 1.714;

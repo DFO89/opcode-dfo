@@ -207,7 +207,7 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
 
   // Markdown with syntax-highlighted code blocks
   const renderMarkdown = (text: string, key?: React.Key) => (
-    <div key={key} className="prose prose-sm dark:prose-invert max-w-none">
+    <div key={key} className="prose prose-sm dark:prose-invert max-w-none dfo-assistant-text">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -518,7 +518,7 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
                     
                     // Otherwise render as plain text (pre-wrap keeps the user's line breaks)
                     return (
-                      <div className="text-sm whitespace-pre-wrap">
+                      <div className="text-sm whitespace-pre-wrap dfo-user-text">
                         {contentStr}
                       </div>
                     );
@@ -776,7 +776,7 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
                     
                     renderedSomething = true;
                     return (
-                      <div key={idx} className="text-sm whitespace-pre-wrap">
+                      <div key={idx} className="text-sm whitespace-pre-wrap dfo-user-text">
                         {textContent}
                       </div>
                     );

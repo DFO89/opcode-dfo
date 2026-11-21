@@ -133,6 +133,97 @@ const ColorField: React.FC<{
 };
 
 /** Slider with a local value so dragging stays smooth while the theme commits in the background. */
+/** Suggested trio for dark themes: warm amber while typing, iMessage-style blue once sent, soft off-white replies. */
+const SUGGESTED_TEXT_COLORS = {
+  promptTextColor: "#f5c97a",
+  userTextColor: "#8ab4f8",
+  assistantTextColor: "#d9d6e0",
+};
+
+/** One row of the Conversation text card: a font box and a color picker, each with a default. */
+const ConversationRow: React.FC<{
+  id: string;
+  label: string;
+  hint: string;
+  font: string;
+  fontPlaceholder: string;
+  color: string;
+  sample: string;
+  onFont: (v: string) => void;
+  onColor: (v: string) => void;
+}> = ({ id, label, hint, font, fontPlaceholder, color, sample, onFont, onColor }) => {
+  const [fontDraft, setFontDraft] = useState(font);
+  useEffect(() => setFontDraft(font), [font]);
+  const [hexDraft, setHexDraft] = useState(color);
+  useEffect(() => setHexDraft(color), [color]);
+  const commitFont = () => onFont(fontDraft.trim());
+
+  return (
+    <div className="space-y-2 rounded-lg border border-border p-4">
+      <div>
+        <Label>{label}</Label>
+        <p className="text-caption text-muted-foreground mt-0.5">{hint}</p>
+      </div>
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-font`} className="text-caption">Font</Label>
+          <Input
+            id={`${id}-font`}
+            list="dfo-font-suggestions"
+            value={fontDraft}
+            placeholder={fontPlaceholder}
+            onChange={(e) => setFontDraft(e.target.value)}
+            onBlur={commitFont}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitFont();
+            }}
+            style={{ fontFamily: fontDraft || undefined }}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-color`} className="text-caption">Text color</Label>
+          <div className="flex items-center gap-2">
+            <input
+              type="color"
+              aria-label={`${label} text color`}
+              value={color || "#e8eaed"}
+              onChange={(e) => onColor(e.target.value)}
+              className="h-9 w-10 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+            />
+            <Input
+              id={`${id}-color`}
+              value={hexDraft}
+              placeholder="Theme default"
+              spellCheck={false}
+              onChange={(e) => {
+                setHexDraft(e.target.value);
+                if (isHexColor(e.target.value)) onColor(e.target.value);
+              }}
+              onBlur={() => setHexDraft(color)}
+              className="h-9 font-mono text-xs"
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!color}
+              onClick={() => onColor("")}
+              title="Use the theme's normal text color"
+            >
+              Default
+            </Button>
+          </div>
+        </div>
+      </div>
+      <div
+        className="rounded-md bg-background px-3 py-2 text-sm"
+        style={{ fontFamily: fontDraft || undefined, color: color || undefined }}
+      >
+        {sample}
+      </div>
+    </div>
+  );
+};
+
 const SliderRow: React.FC<{
   label: string;
   hint?: string;
@@ -246,10 +337,6 @@ export const AppearancePanel: React.FC = () => {
 
   const [fontDraft, setFontDraft] = useState(appearance.fontFamily);
   useEffect(() => setFontDraft(appearance.fontFamily), [appearance.fontFamily]);
-  const [promptFontDraft, setPromptFontDraft] = useState(appearance.promptFontFamily);
-  useEffect(() => setPromptFontDraft(appearance.promptFontFamily), [appearance.promptFontFamily]);
-  const commitPromptFont = () =>
-    setAppearance({ promptFontFamily: promptFontDraft.trim() || DEFAULT_PROMPT_FONT_FAMILY });
 
   const activePresetId =
     theme === "custom"
@@ -477,7 +564,7 @@ export const AppearancePanel: React.FC = () => {
         <div className="space-y-2">
           <Label htmlFor="font-family">Chat font</Label>
           <p className="text-caption text-muted-foreground">
-            Any font installed on this PC. Used for replies and the app. Code blocks stay monospace.
+            Any font installed on this PC. Used across the app, and for the conversation unless you set fonts below. Code blocks stay monospace.
           </p>
           <div className="flex gap-2">
             <Input
@@ -500,25 +587,7 @@ export const AppearancePanel: React.FC = () => {
             </datalist>
           </div>
         </div>
-        <div className="space-y-2">
-          <Label htmlFor="prompt-font-family">Prompt font</Label>
-          <p className="text-caption text-muted-foreground">
-            The font of the box you type into, so your writing looks different from replies.
-          </p>
-          <Input
-            id="prompt-font-family"
-            list="dfo-font-suggestions"
-            value={promptFontDraft}
-            placeholder={DEFAULT_PROMPT_FONT_FAMILY}
-            onChange={(e) => setPromptFontDraft(e.target.value)}
-            onBlur={commitPromptFont}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commitPromptFont();
-            }}
-            className="max-w-sm"
-            style={{ fontFamily: promptFontDraft || undefined }}
-          />
-        </div>
+
         <SliderRow
           label="Chat text size"
           hint="Scales the chat messages only. Ctrl + and Ctrl - also change it, Ctrl 0 resets"
@@ -541,6 +610,60 @@ export const AppearancePanel: React.FC = () => {
           onChange={changeVoiceSpeed}
         />
         {voiceStatus && <p className="text-caption text-muted-foreground">{voiceStatus}</p>}
+      </Card>
+
+      {/* Conversation text: separate font and color for typing, sent, and replies */}
+      <Card className="p-6 space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h3 className="text-heading-4">Conversation text</h3>
+            <p className="text-caption text-muted-foreground mt-1">
+              Give what you type, what you sent, and Claude's replies their own font and color.
+              Empty boxes use the chat font and theme color.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setAppearance(SUGGESTED_TEXT_COLORS)}
+            title="Warm amber while typing, blue once sent, soft off-white replies (made for dark themes)"
+          >
+            Suggested colors
+          </Button>
+        </div>
+        <ConversationRow
+          id="prompt"
+          label="Prompt box"
+          hint="The text while you type"
+          font={appearance.promptFontFamily}
+          fontPlaceholder={DEFAULT_PROMPT_FONT_FAMILY}
+          color={appearance.promptTextColor}
+          sample="This is what your typing looks like."
+          onFont={(v) => setAppearance({ promptFontFamily: v || DEFAULT_PROMPT_FONT_FAMILY })}
+          onColor={(v) => setAppearance({ promptTextColor: v })}
+        />
+        <ConversationRow
+          id="user"
+          label="Your sent messages"
+          hint="Your messages in the conversation"
+          font={appearance.userFontFamily}
+          fontPlaceholder={`Chat font (${appearance.fontFamily})`}
+          color={appearance.userTextColor}
+          sample="This is a message you already sent."
+          onFont={(v) => setAppearance({ userFontFamily: v })}
+          onColor={(v) => setAppearance({ userTextColor: v })}
+        />
+        <ConversationRow
+          id="assistant"
+          label="Claude's replies"
+          hint="Everything Claude writes back (code blocks stay monospace)"
+          font={appearance.assistantFontFamily}
+          fontPlaceholder={`Chat font (${appearance.fontFamily})`}
+          color={appearance.assistantTextColor}
+          sample="This is what Claude's replies look like."
+          onFont={(v) => setAppearance({ assistantFontFamily: v })}
+          onColor={(v) => setAppearance({ assistantTextColor: v })}
+        />
       </Card>
 
       {/* Layout */}

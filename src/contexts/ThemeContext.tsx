@@ -13,6 +13,14 @@ export interface AppearanceSettings {
   fontFamily: string;
   /** Font for the prompt box you type into (DFO fork), via --dfo-prompt-font. */
   promptFontFamily: string;
+  /** Font for your sent messages. Empty = the chat font. */
+  userFontFamily: string;
+  /** Font for Claude's replies. Empty = the chat font. */
+  assistantFontFamily: string;
+  /** Text colors (hex). Empty = the theme's normal text color. */
+  promptTextColor: string;
+  userTextColor: string;
+  assistantTextColor: string;
   /** Chat text size in px (16 = 100%). Scales only the chat messages, via --dfo-chat-zoom. */
   fontSize: number;
   /** Max width of the chat column in px, or 'full'. Exposed as --dfo-chat-max-width. */
@@ -102,6 +110,11 @@ export const MESSAGE_GAP_RANGE = { min: 0, max: 48, default: 16 };
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   fontFamily: DEFAULT_FONT_FAMILY,
   promptFontFamily: DEFAULT_PROMPT_FONT_FAMILY,
+  userFontFamily: '',
+  assistantFontFamily: '',
+  promptTextColor: '',
+  userTextColor: '',
+  assistantTextColor: '',
   fontSize: FONT_SIZE_RANGE.default,
   chatMaxWidth: CHAT_WIDTH_RANGE.default,
   messageGap: MESSAGE_GAP_RANGE.default,
@@ -459,6 +472,16 @@ const sanitizeSavedThemes = (raw: unknown): SavedTheme[] => {
 const makeThemeId = (): string =>
   `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
+/** Optional font: '' (use the chat font) or a usable family name. */
+const optionalFont = (v: unknown): string => {
+  const f = typeof v === 'string' ? v.trim().slice(0, 200) : '';
+  return f && buildFontStack(f) !== FALLBACK_SANS_STACK ? f : '';
+};
+
+/** Optional color: '' (theme default) or #rrggbb. */
+const optionalColor = (v: unknown): string =>
+  typeof v === 'string' && v.trim() ? toHexColor(v) ?? '' : '';
+
 const sanitizeAppearance = (raw: unknown): AppearanceSettings => {
   const a = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const family = typeof a.fontFamily === 'string' ? a.fontFamily.trim().slice(0, 200) : '';
@@ -470,6 +493,11 @@ const sanitizeAppearance = (raw: unknown): AppearanceSettings => {
       promptFamily && buildFontStack(promptFamily) !== FALLBACK_SANS_STACK
         ? promptFamily
         : DEFAULT_PROMPT_FONT_FAMILY,
+    userFontFamily: optionalFont(a.userFontFamily),
+    assistantFontFamily: optionalFont(a.assistantFontFamily),
+    promptTextColor: optionalColor(a.promptTextColor),
+    userTextColor: optionalColor(a.userTextColor),
+    assistantTextColor: optionalColor(a.assistantTextColor),
     fontSize: clampInt(a.fontSize, FONT_SIZE_RANGE),
     chatMaxWidth: a.chatMaxWidth === 'full' ? 'full' : clampInt(a.chatMaxWidth, CHAT_WIDTH_RANGE),
     messageGap: clampInt(a.messageGap, MESSAGE_GAP_RANGE),
@@ -510,6 +538,14 @@ const computeDocumentStyle = (
   vars['--font-sans'] =
     appearance.fontFamily === DEFAULT_FONT_FAMILY ? null : buildFontStack(appearance.fontFamily);
   vars['--dfo-prompt-font'] = buildFontStack(appearance.promptFontFamily);
+  // Per-part conversation fonts and colors (DFO, 11.21.26). null = theme default.
+  vars['--dfo-user-font'] = appearance.userFontFamily ? buildFontStack(appearance.userFontFamily) : null;
+  vars['--dfo-assistant-font'] = appearance.assistantFontFamily
+    ? buildFontStack(appearance.assistantFontFamily)
+    : null;
+  vars['--dfo-prompt-text'] = appearance.promptTextColor || null;
+  vars['--dfo-user-text'] = appearance.userTextColor || null;
+  vars['--dfo-assistant-text'] = appearance.assistantTextColor || null;
   // Chat-only scaling (11.21.26): the old whole-app root font size is cleared.
   vars['--dfo-base-font-size'] = null;
   vars['--dfo-chat-zoom'] = String(appearance.fontSize / FONT_SIZE_RANGE.default);
