@@ -49,9 +49,11 @@ type View =
 function AppContent() {
   const [view, setView] = useState<View>("tabs");
   const { createClaudeMdTab, createSettingsTab, createUsageTab, createMCPTab, createAgentsTab } = useTabState();
-  const { goBack, canGoBack, backTitle } = useTabContext();
+  const { goBack, canGoBack, backTitle, goForward, canGoForward, forwardTitle } = useTabContext();
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
+  const goForwardRef = useRef(goForward);
+  goForwardRef.current = goForward;
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -143,24 +145,29 @@ function AppContent() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [view]);
 
-  // Back navigation: Alt+Left and the mouse "back" button return to the
-  // previously active chat/tab/view.
+  // Back/Forward navigation (DFO fork): Alt+Left / Alt+Right and the mouse
+  // "back" (button 3) / "forward" (button 4) buttons.
   useEffect(() => {
     if (view !== "tabs") return;
     const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.key !== 'ArrowLeft') return;
-      // On macOS Alt+Left moves by word inside text fields; leave that alone
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      // On macOS Alt+Left/Right moves by word inside text fields; leave that alone
       const target = e.target as HTMLElement | null;
       if (isMac && target && (target.isContentEditable || /^(INPUT|TEXTAREA)$/.test(target.tagName))) return;
       e.preventDefault();
-      goBackRef.current();
+      if (e.key === 'ArrowLeft') goBackRef.current();
+      else goForwardRef.current();
     };
     const handleMouseUp = (e: MouseEvent) => {
       if (e.button === 3) {
         e.preventDefault();
         goBackRef.current();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        goForwardRef.current();
       }
     };
 
@@ -438,6 +445,9 @@ function AppContent() {
         onBackClick={view === "tabs" ? goBack : undefined}
         canGoBack={view === "tabs" && canGoBack}
         backTitle={backTitle}
+        onForwardClick={view === "tabs" ? goForward : undefined}
+        canGoForward={view === "tabs" && canGoForward}
+        forwardTitle={forwardTitle}
         onAgentsClick={() => createAgentsTab()}
         onUsageClick={() => createUsageTab()}
         onClaudeClick={() => createClaudeMdTab()}

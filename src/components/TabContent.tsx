@@ -16,6 +16,7 @@ import {
   SESSION_DELETED_EVENT,
   type SessionDeletedDetail,
 } from '@/lib/dfoSessions';
+import { getDefaultProjectPath, resolveProject } from '@/lib/dfoHome';
 
 /** Claude Code's folder name for a project path (non-alphanumerics become '-'). */
 const encodeProjectId = (projectPath: string): string => projectPath.replace(/[^a-zA-Z0-9]/g, '-');
@@ -57,7 +58,14 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
     const updates: Partial<Tab> = {};
     const status: Tab['status'] = isStreaming ? 'running' : 'idle';
     if (current.status !== status) updates.status = status;
-    if (sessionId && current.sessionId !== sessionId && current.initialProjectPath) {
+    // Adopt the session id of this tab's own run only (DFO fork): an idle chat
+    // never takes over another chat's id
+    if (
+      sessionId &&
+      current.sessionId !== sessionId &&
+      current.initialProjectPath &&
+      (isStreaming || !current.sessionId)
+    ) {
       updates.sessionId = sessionId;
     }
     if (Object.keys(updates).length > 0) {
@@ -74,22 +82,53 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
   useScreenTracking(isActive ? tab.type : undefined, isActive ? tab.id : undefined);
   const [error, setError] = React.useState<string | null>(null);
   
-  // Load projects when tab becomes active and is of type 'projects'
+  // Home page (DFO fork): opens on a project's chat list, by default
+  // ClaudeVault, or the project of the chat that Back came from.
+  // `handledHomeRef` remembers the last request so "Back to Projects" sticks.
+  const handledHomeRef = useRef<string | null>(null);
   useEffect(() => {
-    if (isActive && tab.type === 'projects') {
+    if (!isActive || tab.type !== 'projects') return;
+    const request = `${tab.initialProjectPath ?? ''}|${tab.homeRequest ?? 0}`;
+    if (handledHomeRef.current === request) {
       loadProjects();
+      // Coming back to the list: refresh it so new chats show up
+      if (selectedProject) refreshSessions(selectedProject);
+      return;
     }
-  }, [isActive, tab.type]);
+    handledHomeRef.current = request;
+    let cancelled = false;
+    (async () => {
+      const projectList = await loadProjects();
+      const path = tab.initialProjectPath || (await getDefaultProjectPath());
+      if (cancelled || !path) return;
+      const project = await resolveProject(path, projectList ?? undefined);
+      if (!cancelled && project) await handleProjectClick(project);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, tab.type, tab.initialProjectPath, tab.homeRequest]);
+
+  const refreshSessions = async (project: Project) => {
+    try {
+      setSessions(await api.getProjectSessions(project.id));
+    } catch (err) {
+      console.warn('Could not refresh sessions:', err);
+    }
+  };
   
-  const loadProjects = async () => {
+  const loadProjects = async (): Promise<Project[] | null> => {
     try {
       setLoading(true);
       setError(null);
       const projectList = await api.listProjects();
       setProjects(projectList);
+      return projectList;
     } catch (err) {
       console.error("Failed to load projects:", err);
       setError("Failed to load projects. Please ensure ~/.claude directory exists.");
+      return null;
     } finally {
       setLoading(false);
     }
@@ -142,9 +181,19 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
     }
   };
   
-  const handleNewSession = () => {
+  const handleNewSession = async () => {
     // Update current tab to show new chat session instead of creating a new tab
-    if (selectedProject) {
+    // No project picked: start in the default project (DFO fork: ClaudeVault)
+    const defaultPath = selectedProject ? null : await getDefaultProjectPath();
+    if (defaultPath) {
+      updateTab(tab.id, {
+        type: 'chat',
+        title: getProjectFolderName(defaultPath) || 'Session',
+        sessionId: undefined,
+        sessionData: undefined,
+        initialProjectPath: defaultPath
+      });
+    } else if (selectedProject) {
       const projectName = getProjectFolderName(selectedProject.path) || 'Session';
       updateTab(tab.id, {
         type: 'chat',

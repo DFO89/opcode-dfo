@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Settings, ArrowLeft, Bot, BarChart3, FileText, Network, Info, MoreVertical } from 'lucide-react';
+import { Settings, ArrowLeft, ArrowRight, Bot, BarChart3, FileText, Network, Info, MoreVertical } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { TooltipProvider, TooltipSimple } from '@/components/ui/tooltip-modern';
 import { isTauriRuntime } from '@/lib/apiAdapter';
@@ -13,6 +13,12 @@ interface CustomTitlebarProps {
   canGoBack?: boolean;
   /** Name of the place "back" returns to (tooltip) */
   backTitle?: string | null;
+  /** Return into the place "back" just left (DFO fork) */
+  onForwardClick?: () => void;
+  /** Whether there is anywhere to go forward to */
+  canGoForward?: boolean;
+  /** Name of the place "forward" returns to (tooltip) */
+  forwardTitle?: string | null;
   onSettingsClick?: () => void;
   onAgentsClick?: () => void;
   onUsageClick?: () => void;
@@ -49,6 +55,9 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
   onBackClick,
   canGoBack = false,
   backTitle,
+  onForwardClick,
+  canGoForward = false,
+  forwardTitle,
   onSettingsClick,
   onAgentsClick,
   onUsageClick,
@@ -140,8 +149,8 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
       className="relative z-[200] h-11 bg-background/95 backdrop-blur-sm flex items-stretch select-none border-b border-border/50 tauri-drag"
       data-tauri-drag-region
     >
-      {/* Left side - Back to the previous chat/tab/view */}
-      <div className="flex items-center pl-2 tauri-no-drag">
+      {/* Left side - Back to the home page / previous view, Forward into the place just left */}
+      <div className="flex items-center gap-0.5 pl-2 tauri-no-drag">
         {onBackClick && (
           <TooltipSimple
             content={canGoBack ? `Back to ${backTitle || 'previous'} (Alt+Left)` : 'Nothing to go back to'}
@@ -164,6 +173,31 @@ export const CustomTitlebar: React.FC<CustomTitlebarProps> = ({
               )}
             >
               <ArrowLeft size={16} />
+            </motion.button>
+          </TooltipSimple>
+        )}
+        {onForwardClick && (
+          <TooltipSimple
+            content={canGoForward ? `Forward to ${forwardTitle || 'next'} (Alt+Right)` : 'Nothing to go forward to'}
+            side="bottom"
+          >
+            <motion.button
+              onClick={(e) => {
+                e.stopPropagation();
+                if (canGoForward) onForwardClick();
+              }}
+              whileTap={canGoForward ? { scale: 0.97 } : undefined}
+              transition={{ duration: 0.15 }}
+              aria-disabled={!canGoForward}
+              aria-label="Forward"
+              className={cn(
+                "p-2 rounded-md transition-colors tauri-no-drag",
+                canGoForward
+                  ? "hover:bg-accent hover:text-accent-foreground"
+                  : "opacity-40 cursor-default"
+              )}
+            >
+              <ArrowRight size={16} />
             </motion.button>
           </TooltipSimple>
         )}

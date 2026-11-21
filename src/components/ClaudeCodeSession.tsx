@@ -543,6 +543,10 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         // for that channel ignores what follows (one flag per channel, so a
         // completion event can never be skipped).
         const scopedChannelActive = { output: false, error: false, complete: false };
+        // DFO fork: the generic channels carry every chat's output. Only use
+        // them while this chat has a run in flight (they are dropped once it
+        // switches to its own session-scoped channels or finishes).
+        const genericAllowed = () => hasActiveSessionRef.current;
 
         // Helper to attach session-specific listeners **once we are sure**
         const attachSessionSpecificListeners = async (sid: string) => {
@@ -572,14 +576,18 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
 
         // Generic listeners (catch-all)
         const genericOutputUnlisten = await listen('claude-output', async (event: any) => {
-          if (scopedChannelActive.output) return;
+          if (scopedChannelActive.output || !genericAllowed()) return;
           handleStreamMessage(event.payload);
 
           // Attempt to extract session_id on the fly (for the very first init)
           try {
             const msg = JSON.parse(event.payload) as ClaudeStreamMessage;
             if (msg.type === 'system' && msg.subtype === 'init' && msg.session_id) {
-              if (!currentSessionId || currentSessionId !== msg.session_id) {
+              if (currentSessionId && currentSessionId === msg.session_id) {
+                // Resumed chat kept its id: still move to its own channels so
+                // other chats' output stops arriving here (DFO fork)
+                await attachSessionSpecificListeners(msg.session_id);
+              } else {
                 console.log('[ClaudeCodeSession] Detected new session_id from generic listener:', msg.session_id);
                 currentSessionId = msg.session_id;
                 setClaudeSessionId(msg.session_id);
@@ -709,6 +717,11 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           setIsLoading(false);
           hasActiveSessionRef.current = false;
           isListeningRef.current = false; // Reset listening state
+          // DFO fork: stop listening once the run is over. Lingering generic
+          // listeners made an idle chat swallow the next new chat's stream and
+          // adopt its session id. The next prompt sets up fresh listeners.
+          unlistenRefs.current.forEach(unlisten => unlisten());
+          unlistenRefs.current = [];
           setResponsesFinished(n => n + 1); // re-read the Conversation Mode flag
 
           // Track enhanced session stopped metrics when session completes
@@ -805,13 +818,13 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         };
 
         const genericErrorUnlisten = await listen('claude-error', (evt: any) => {
-          if (scopedChannelActive.error) return;
+          if (scopedChannelActive.error || !genericAllowed()) return;
           console.error('Claude error:', evt.payload);
           setError(evt.payload);
         });
 
         const genericCompleteUnlisten = await listen('claude-complete', (evt: any) => {
-          if (scopedChannelActive.complete) return;
+          if (scopedChannelActive.complete || !genericAllowed()) return;
           console.log('[ClaudeCodeSession] Received claude-complete (generic):', evt.payload);
           processComplete(evt.payload);
         });
@@ -1189,11 +1202,22 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     }
   };
 
-  // Cleanup event listeners and track mount state
+  // Latest values for the unmount cleanup below
+  const effectiveSessionRef = useRef(effectiveSession);
+  effectiveSessionRef.current = effectiveSession;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+
+  // Cleanup event listeners and track mount state.
+  // DFO fork: unmount only. This used to re-run whenever effectiveSession
+  // changed, which happens the moment a new chat learns its session id: the
+  // cleanup then tore down the live stream listeners mid-response.
   useEffect(() => {
     isMountedRef.current = true;
     
     return () => {
+      const effectiveSession = effectiveSessionRef.current;
+      const messages = messagesRef.current;
       console.log('[ClaudeCodeSession] Component unmounting, cleaning up listeners');
       isMountedRef.current = false;
       isListeningRef.current = false;
@@ -1240,7 +1264,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         });
       }
     };
-  }, [effectiveSession, projectPath]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const messagesList = (
     <div
