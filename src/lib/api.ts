@@ -1064,6 +1064,20 @@ export const api = {
     return apiCall<boolean>("set_conversation_mode", { on });
   },
 
+  /** Reads the saved Piper length_scale (lower is faster, 0.4 by default). Desktop only. */
+  async getVoiceLengthScale(): Promise<number> {
+    return apiCall<number>("get_voice_length_scale");
+  },
+
+  /**
+   * Saves the Piper length_scale to ~/.claude/hooks/tts_settings.json, which the
+   * TTS Stop hook passes to speak.ps1 as -Speed.
+   * @returns The value that was written (clamped)
+   */
+  async setVoiceLengthScale(lengthScale: number): Promise<number> {
+    return apiCall<number>("set_voice_length_scale", { lengthScale });
+  },
+
   /** Stops the reply being read aloud right now (DFO fork). Voice stays on. */
   async stopVoicePlayback(): Promise<void> {
     return apiCall<void>("stop_voice_playback");

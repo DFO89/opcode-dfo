@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
-import { Check, RotateCcw } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { api } from "@/lib/api";
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import {
   isHexColor,
   toHexColor,
   type CustomThemeColors,
+  type SavedTheme,
   type ThemeMode,
 } from "@/contexts/ThemeContext";
 
@@ -48,6 +50,26 @@ const MODES: { id: ThemeMode; label: string }[] = [
   { id: "light", label: "Light" },
   { id: "custom", label: "Custom" },
 ];
+
+/** Voice speed is shown as a multiplier. 1x is the original Piper length_scale of 0.4. */
+const BASE_LENGTH_SCALE = 0.4;
+const VOICE_SPEED_RANGE = { min: 0.75, max: 2 };
+
+const sameColors = (a: CustomThemeColors, b: CustomThemeColors) =>
+  CUSTOM_COLOR_KEYS.every((k) => toHexColor(a[k]) === toHexColor(b[k]));
+
+/** Small swatch strip so a saved theme is recognizable at a glance. */
+const Swatches: React.FC<{ colors: CustomThemeColors }> = ({ colors }) => (
+  <div className="flex gap-1">
+    {[colors.background, colors.card, colors.primary, colors.accent, colors.destructive].map((c, i) => (
+      <span
+        key={i}
+        className="h-4 w-4 rounded-full border"
+        style={{ backgroundColor: c, borderColor: colors.border }}
+      />
+    ))}
+  </div>
+);
 
 const prettyKey = (key: string) =>
   key.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase());
@@ -164,18 +186,74 @@ export const AppearancePanel: React.FC = () => {
     appearance,
     setAppearance,
     resetToDefaults,
+    savedThemes,
+    saveCurrentAsTheme,
+    applySavedTheme,
+    renameSavedTheme,
+    deleteSavedTheme,
   } = useTheme();
+
+  // Saved themes: name box for saving, inline rename, and a two-click delete.
+  const [newName, setNewName] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const handleSaveTheme = () => {
+    if (saveCurrentAsTheme(newName)) setNewName("");
+  };
+
+  const commitRename = () => {
+    if (renamingId) renameSavedTheme(renamingId, renameDraft);
+    setRenamingId(null);
+  };
+
+  // Voice speed (multiplier shown, length_scale saved for the Stop hook)
+  const [voiceSpeed, setVoiceSpeed] = useState(1);
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
+  const voiceSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getVoiceLengthScale()
+      .then((scale) => {
+        if (cancelled || !(scale > 0)) return;
+        const mult = BASE_LENGTH_SCALE / scale;
+        setVoiceSpeed(
+          Math.min(VOICE_SPEED_RANGE.max, Math.max(VOICE_SPEED_RANGE.min, Math.round(mult * 20) / 20))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (voiceSaveTimer.current) clearTimeout(voiceSaveTimer.current);
+    };
+  }, []);
+
+  const changeVoiceSpeed = (mult: number) => {
+    setVoiceSpeed(mult);
+    setVoiceStatus(null);
+    if (voiceSaveTimer.current) clearTimeout(voiceSaveTimer.current);
+    voiceSaveTimer.current = setTimeout(() => {
+      api
+        .setVoiceLengthScale(BASE_LENGTH_SCALE / mult)
+        .then(() => setVoiceStatus("Saved. Applies to the next spoken reply."))
+        .catch((e) => setVoiceStatus(`Could not save: ${e}`));
+    }, 300);
+  };
 
   const [fontDraft, setFontDraft] = useState(appearance.fontFamily);
   useEffect(() => setFontDraft(appearance.fontFamily), [appearance.fontFamily]);
 
   const activePresetId =
     theme === "custom"
-      ? THEME_PRESETS.find((p) =>
-          CUSTOM_COLOR_KEYS.every(
-            (k) => toHexColor(p.colors[k]) === toHexColor(customColors[k])
-          )
-        )?.id
+      ? THEME_PRESETS.find((p) => sameColors(p.colors, customColors))?.id
+      : undefined;
+
+  const activeSavedId =
+    theme === "custom"
+      ? savedThemes.find((t) => sameColors(t.colors, customColors))?.id
       : undefined;
 
   const fullWidth = appearance.chatMaxWidth === "full";
@@ -248,6 +326,115 @@ export const AppearancePanel: React.FC = () => {
           </div>
         </div>
 
+        {/* Saved themes */}
+        <div>
+          <Label>My themes</Label>
+          <p className="text-caption text-muted-foreground mt-0.5">
+            Save the current custom colors under a name. Presets and mode changes never touch these.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <Input
+              value={newName}
+              maxLength={40}
+              placeholder="Name this palette"
+              aria-label="Theme name"
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleSaveTheme();
+              }}
+              className="max-w-xs h-9"
+            />
+            <Button size="sm" onClick={handleSaveTheme} disabled={!newName.trim()}>
+              Save as theme
+            </Button>
+          </div>
+          {savedThemes.length > 0 && (
+            <ul className="mt-3 space-y-2">
+              {savedThemes.map((t: SavedTheme) => {
+                const active = activeSavedId === t.id;
+                const renaming = renamingId === t.id;
+                const confirming = confirmDeleteId === t.id;
+                return (
+                  <li
+                    key={t.id}
+                    className={cn(
+                      "flex items-center gap-3 rounded-lg border p-2.5",
+                      active ? "border-primary ring-1 ring-primary" : "border-border"
+                    )}
+                  >
+                    <Swatches colors={t.colors} />
+                    <div className="flex-1 min-w-0">
+                      {renaming ? (
+                        <Input
+                          autoFocus
+                          value={renameDraft}
+                          maxLength={40}
+                          aria-label="Rename theme"
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onBlur={commitRename}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") commitRename();
+                            if (e.key === "Escape") setRenamingId(null);
+                          }}
+                          className="h-8"
+                        />
+                      ) : (
+                        <span className="text-sm font-medium truncate flex items-center gap-1.5">
+                          {t.name}
+                          {active && (
+                            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                              <Check className="h-3 w-3" /> Active
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                    <Button variant="outline" size="sm" onClick={() => applySavedTheme(t.id)}>
+                      Apply
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Rename ${t.name}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setRenamingId(t.id);
+                        setRenameDraft(t.name);
+                        setConfirmDeleteId(null);
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    {confirming ? (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => {
+                          deleteSavedTheme(t.id);
+                          setConfirmDeleteId(null);
+                        }}
+                        onBlur={() => setConfirmDeleteId(null)}
+                        autoFocus
+                      >
+                        Confirm delete
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Delete ${t.name}`}
+                        onClick={() => setConfirmDeleteId(t.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
         {/* Color pickers */}
         {theme === "custom" && (
           <div className="space-y-3 p-4 border rounded-lg bg-muted/20">
@@ -315,6 +502,21 @@ export const AppearancePanel: React.FC = () => {
           range={FONT_SIZE_RANGE}
           onChange={(v) => setAppearance({ fontSize: v })}
         />
+      </Card>
+
+      {/* Voice */}
+      <Card className="p-6 space-y-3">
+        <h3 className="text-heading-4">Voice</h3>
+        <SliderRow
+          label="Voice speed"
+          hint="How fast replies are read aloud when Conversation Mode is on. 1x is the current speed"
+          value={voiceSpeed}
+          range={VOICE_SPEED_RANGE}
+          step={0.05}
+          unit="x"
+          onChange={changeVoiceSpeed}
+        />
+        {voiceStatus && <p className="text-caption text-muted-foreground">{voiceStatus}</p>}
       </Card>
 
       {/* Layout */}

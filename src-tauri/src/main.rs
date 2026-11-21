@@ -290,6 +290,8 @@ fn main() {
             commands::conversation_mode::get_conversation_mode,
             commands::conversation_mode::set_conversation_mode,
             commands::conversation_mode::stop_voice_playback,
+            commands::conversation_mode::get_voice_length_scale,
+            commands::conversation_mode::set_voice_length_scale,
             // DFO: chat titles and chat deletion
             commands::dfo_sessions::delete_session,
             commands::dfo_sessions::get_session_title,

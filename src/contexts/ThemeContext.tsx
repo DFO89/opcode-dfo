@@ -39,10 +39,19 @@ export interface CustomThemeColors {
   ring: string;
 }
 
+/** A named palette the user saved. Lives in its own setting, so presets and modes never touch it. */
+export interface SavedTheme {
+  id: string;
+  name: string;
+  colors: CustomThemeColors;
+}
+
 interface ThemeContextType {
   theme: ThemeMode;
   customColors: CustomThemeColors;
   appearance: AppearanceSettings;
+  /** Named palettes saved by the user, oldest first. */
+  savedThemes: SavedTheme[];
   /** True when the active palette is light (the built-in light theme or a light custom palette). */
   isLightTheme: boolean;
   setTheme: (theme: ThemeMode) => Promise<void>;
@@ -50,6 +59,12 @@ interface ThemeContextType {
   setCustomColors: (colors: Partial<CustomThemeColors>) => Promise<void>;
   /** Replaces every custom color at once and switches to the custom theme. */
   applyColorPreset: (colors: CustomThemeColors) => Promise<void>;
+  /** Saves the current custom palette under a name. Returns the new theme, or null if the name is empty. */
+  saveCurrentAsTheme: (name: string) => SavedTheme | null;
+  /** Applies a saved theme's palette and switches to the custom theme. */
+  applySavedTheme: (id: string) => Promise<void>;
+  renameSavedTheme: (id: string, name: string) => void;
+  deleteSavedTheme: (id: string) => void;
   /** Applies typography and layout changes live. Committed after a short pause. */
   setAppearance: (patch: Partial<AppearanceSettings>) => void;
   /** Restores theme mode, custom colors, and appearance to their defaults. */
@@ -62,6 +77,9 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 const THEME_STORAGE_KEY = 'theme_preference';
 const CUSTOM_COLORS_STORAGE_KEY = 'theme_custom_colors';
 const APPEARANCE_STORAGE_KEY = 'theme_appearance';
+const SAVED_THEMES_STORAGE_KEY = 'theme_saved_themes';
+const MAX_SAVED_THEMES = 50;
+const MAX_THEME_NAME_LENGTH = 40;
 /** Prefix api.saveSetting uses for its synchronous localStorage mirror. */
 const LOCAL_MIRROR_PREFIX = 'app_setting:';
 /**
@@ -185,6 +203,66 @@ export const THEME_PRESETS: ThemePreset[] = [
       accent: '#e0d7c6', accentForeground: '#2a251f',
       destructive: '#a8321f', destructiveForeground: '#ffffff',
       border: '#d6ccba', input: '#cbbfaa', ring: '#8a7d68',
+    },
+  },
+  {
+    id: 'dracula',
+    name: 'Dracula',
+    description: 'Purple and pink on charcoal',
+    colors: {
+      background: '#282a36', foreground: '#f8f8f2',
+      card: '#21222c', cardForeground: '#f8f8f2',
+      primary: '#bd93f9', primaryForeground: '#282a36',
+      secondary: '#343746', secondaryForeground: '#f8f8f2',
+      muted: '#343746', mutedForeground: '#b6bedf',
+      accent: '#44475a', accentForeground: '#f8f8f2',
+      destructive: '#ff5555', destructiveForeground: '#282a36',
+      border: '#44475a', input: '#525569', ring: '#bd93f9',
+    },
+  },
+  {
+    id: 'catppuccin-mocha',
+    name: 'Catppuccin Mocha',
+    description: 'Soft mauve on warm dark',
+    colors: {
+      background: '#1e1e2e', foreground: '#cdd6f4',
+      card: '#181825', cardForeground: '#cdd6f4',
+      primary: '#cba6f7', primaryForeground: '#1e1e2e',
+      secondary: '#313244', secondaryForeground: '#cdd6f4',
+      muted: '#313244', mutedForeground: '#bac2de',
+      accent: '#45475a', accentForeground: '#cdd6f4',
+      destructive: '#f38ba8', destructiveForeground: '#1e1e2e',
+      border: '#45475a', input: '#585b70', ring: '#b4befe',
+    },
+  },
+  {
+    id: 'tokyo-night',
+    name: 'Tokyo Night',
+    description: 'Violet and blue after dark',
+    colors: {
+      background: '#1a1b26', foreground: '#c0caf5',
+      card: '#16161e', cardForeground: '#c0caf5',
+      primary: '#bb9af7', primaryForeground: '#1a1b26',
+      secondary: '#292e42', secondaryForeground: '#c0caf5',
+      muted: '#292e42', mutedForeground: '#a9b1d6',
+      accent: '#3b4261', accentForeground: '#c0caf5',
+      destructive: '#f7768e', destructiveForeground: '#1a1b26',
+      border: '#3b4261', input: '#414868', ring: '#7aa2f7',
+    },
+  },
+  {
+    id: 'blood-moon',
+    name: 'Blood Moon',
+    description: 'Near black with crimson',
+    colors: {
+      background: '#0a0709', foreground: '#ece4e4',
+      card: '#130c0e', cardForeground: '#ece4e4',
+      primary: '#e5383b', primaryForeground: '#0a0709',
+      secondary: '#1d1215', secondaryForeground: '#ece4e4',
+      muted: '#1d1215', mutedForeground: '#b8a3a6',
+      accent: '#2a171b', accentForeground: '#ece4e4',
+      destructive: '#ff6b6b', destructiveForeground: '#0a0709',
+      border: '#3a2024', input: '#4a2a2f', ring: '#e5383b',
     },
   },
 ];
@@ -353,6 +431,30 @@ const clampInt = (v: unknown, range: { min: number; max: number; default: number
     ? Math.min(range.max, Math.max(range.min, Math.round(v)))
     : range.default;
 
+export const sanitizeThemeName = (name: string): string =>
+  name.replace(/\s+/g, ' ').trim().slice(0, MAX_THEME_NAME_LENGTH);
+
+/** Drops malformed entries and duplicate ids, clamps the list, and repairs each palette. */
+const sanitizeSavedThemes = (raw: unknown): SavedTheme[] => {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SavedTheme[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_SAVED_THEMES) break;
+    if (!item || typeof item !== 'object') continue;
+    const t = item as Record<string, unknown>;
+    const id = typeof t.id === 'string' ? t.id.trim().slice(0, 64) : '';
+    const name = typeof t.name === 'string' ? sanitizeThemeName(t.name) : '';
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name, colors: sanitizeColors(t.colors) });
+  }
+  return out;
+};
+
+const makeThemeId = (): string =>
+  `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
 const sanitizeAppearance = (raw: unknown): AppearanceSettings => {
   const a = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const family = typeof a.fontFamily === 'string' ? a.fontFamily.trim().slice(0, 200) : '';
@@ -472,10 +574,15 @@ const INITIAL_STATE: ThemeState = (() => {
   return state;
 })();
 
+const INITIAL_SAVED_THEMES: SavedTheme[] = sanitizeSavedThemes(
+  safeJson(readLocalSetting(SAVED_THEMES_STORAGE_KEY)),
+);
+
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(INITIAL_STATE.theme);
   const [customColors, setCustomColorsState] = useState<CustomThemeColors>(INITIAL_STATE.colors);
   const [appearance, setAppearanceState] = useState<AppearanceSettings>(INITIAL_STATE.appearance);
+  const [savedThemes, setSavedThemesState] = useState<SavedTheme[]>(INITIAL_SAVED_THEMES);
   const [isLoading, setIsLoading] = useState(true);
 
   // Live values. DOM updates read these, so rapid edits never see stale closures,
@@ -483,6 +590,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const themeRef = useRef<ThemeMode>(INITIAL_STATE.theme);
   const colorsRef = useRef<CustomThemeColors>(INITIAL_STATE.colors);
   const appearanceRef = useRef<AppearanceSettings>(INITIAL_STATE.appearance);
+  const savedThemesRef = useRef<SavedTheme[]>(INITIAL_SAVED_THEMES);
+  const savedTouched = useRef(false);
   const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSaved = useRef<Record<string, string>>({});
 
@@ -501,6 +610,13 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       console.error(`Failed to save ${key}:`, error);
     });
   }, []);
+
+  const updateSavedThemes = useCallback((next: SavedTheme[]) => {
+    savedTouched.current = true;
+    savedThemesRef.current = next;
+    setSavedThemesState(next);
+    persist(SAVED_THEMES_STORAGE_KEY, JSON.stringify(next));
+  }, [persist]);
 
   /** Push live values into React state, the boot snapshot, and persistent storage. */
   const commit = useCallback(() => {
@@ -543,12 +659,23 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let cancelled = false;
     (async () => {
       try {
-        const [savedTheme, savedColors, savedAppearance] = await Promise.all([
+        const [savedTheme, savedColors, savedAppearance, savedList] = await Promise.all([
           api.getSetting(THEME_STORAGE_KEY),
           api.getSetting(CUSTOM_COLORS_STORAGE_KEY),
           api.getSetting(APPEARANCE_STORAGE_KEY),
+          api.getSetting(SAVED_THEMES_STORAGE_KEY),
         ]);
-        if (cancelled || commitTimer.current) return; // user already editing; keep their changes
+        if (cancelled) return;
+
+        if (!savedTouched.current) {
+          const nextList = sanitizeSavedThemes(safeJson(savedList));
+          if (JSON.stringify(nextList) !== JSON.stringify(savedThemesRef.current)) {
+            savedThemesRef.current = nextList;
+            setSavedThemesState(nextList);
+          }
+          lastSaved.current[SAVED_THEMES_STORAGE_KEY] = JSON.stringify(nextList);
+        }
+        if (commitTimer.current) return; // user already editing; keep their changes
 
         const nextTheme = parseTheme(savedTheme);
         const nextColors = sanitizeColors(safeJson(savedColors));
@@ -594,6 +721,32 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     commit();
   }, [commit]);
 
+  const saveCurrentAsTheme = useCallback((name: string): SavedTheme | null => {
+    const clean = sanitizeThemeName(name);
+    if (!clean) return null;
+    const entry: SavedTheme = { id: makeThemeId(), name: clean, colors: { ...colorsRef.current } };
+    updateSavedThemes([...savedThemesRef.current, entry].slice(-MAX_SAVED_THEMES));
+    return entry;
+  }, [updateSavedThemes]);
+
+  const applySavedTheme = useCallback(async (id: string) => {
+    const found = savedThemesRef.current.find((t) => t.id === id);
+    if (!found) return;
+    colorsRef.current = sanitizeColors(found.colors);
+    themeRef.current = 'custom';
+    commit();
+  }, [commit]);
+
+  const renameSavedTheme = useCallback((id: string, name: string) => {
+    const clean = sanitizeThemeName(name);
+    if (!clean) return;
+    updateSavedThemes(savedThemesRef.current.map((t) => (t.id === id ? { ...t, name: clean } : t)));
+  }, [updateSavedThemes]);
+
+  const deleteSavedTheme = useCallback((id: string) => {
+    updateSavedThemes(savedThemesRef.current.filter((t) => t.id !== id));
+  }, [updateSavedThemes]);
+
   const setAppearance = useCallback((patch: Partial<AppearanceSettings>) => {
     appearanceRef.current = sanitizeAppearance({ ...appearanceRef.current, ...patch });
     applyLive();
@@ -613,16 +766,22 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     theme,
     customColors,
     appearance,
+    savedThemes,
     isLightTheme,
     setTheme,
     setCustomColors,
     applyColorPreset,
+    saveCurrentAsTheme,
+    applySavedTheme,
+    renameSavedTheme,
+    deleteSavedTheme,
     setAppearance,
     resetToDefaults,
     isLoading,
   }), [
-    theme, customColors, appearance, isLightTheme, setTheme, setCustomColors,
-    applyColorPreset, setAppearance, resetToDefaults, isLoading,
+    theme, customColors, appearance, savedThemes, isLightTheme, setTheme, setCustomColors,
+    applyColorPreset, saveCurrentAsTheme, applySavedTheme, renameSavedTheme, deleteSavedTheme,
+    setAppearance, resetToDefaults, isLoading,
   ]);
 
   return (
