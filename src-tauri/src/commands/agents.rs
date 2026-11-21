@@ -1037,7 +1037,7 @@ async fn spawn_agent_system(
                     "🔍 Process likely stuck waiting for input, attempting to kill PID: {}",
                     pid
                 );
-                let kill_result = std::process::Command::new("kill")
+                let kill_result = crate::claude_binary::hidden_std_command("kill")
                     .arg("-TERM")
                     .arg(pid.to_string())
                     .output();
@@ -1048,7 +1048,7 @@ async fn spawn_agent_system(
                     }
                     Ok(_) => {
                         warn!("🔍 Failed to kill process with TERM, trying KILL");
-                        let _ = std::process::Command::new("kill")
+                        let _ = crate::claude_binary::hidden_std_command("kill")
                             .arg("-KILL")
                             .arg(pid.to_string())
                             .output();
@@ -1294,7 +1294,7 @@ pub async fn cleanup_finished_processes(db: State<'_, AgentDb>) -> Result<Vec<i6
         // Check if the process is still running
         let is_running = if cfg!(target_os = "windows") {
             // On Windows, use tasklist to check if process exists
-            match std::process::Command::new("tasklist")
+            match crate::claude_binary::hidden_std_command("tasklist")
                 .args(["/FI", &format!("PID eq {}", pid)])
                 .args(["/FO", "CSV"])
                 .output()
@@ -1307,7 +1307,7 @@ pub async fn cleanup_finished_processes(db: State<'_, AgentDb>) -> Result<Vec<i6
             }
         } else {
             // On Unix-like systems, use kill -0 to check if process exists
-            match std::process::Command::new("kill")
+            match crate::claude_binary::hidden_std_command("kill")
                 .args(["-0", &pid.to_string()])
                 .output()
             {

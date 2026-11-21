@@ -912,7 +912,7 @@ pub async fn open_new_session(app: AppHandle, path: Option<String>) -> Result<St
 
     #[cfg(debug_assertions)]
     {
-        let mut cmd = std::process::Command::new(claude_path);
+        let mut cmd = crate::claude_binary::hidden_std_command(claude_path);
 
         // If a path is provided, use it; otherwise use current directory
         if let Some(project_path) = path {
@@ -990,7 +990,7 @@ pub async fn check_claude_version(app: AppHandle) -> Result<ClaudeVersionStatus,
 
     #[cfg(debug_assertions)]
     {
-        let output = std::process::Command::new(claude_path)
+        let output = crate::claude_binary::hidden_std_command(claude_path)
             .arg("--version")
             .output();
 
@@ -1404,11 +1404,11 @@ pub async fn cancel_claude_execution(
                     if let Some(pid) = pid {
                         log::info!("Attempting system kill as last resort for PID: {}", pid);
                         let kill_result = if cfg!(target_os = "windows") {
-                            std::process::Command::new("taskkill")
+                            crate::claude_binary::hidden_std_command("taskkill")
                                 .args(["/F", "/PID", &pid.to_string()])
                                 .output()
                         } else {
-                            std::process::Command::new("kill")
+                            crate::claude_binary::hidden_std_command("kill")
                                 .args(["-KILL", &pid.to_string()])
                                 .output()
                         };
@@ -2495,7 +2495,7 @@ pub async fn validate_hook_command(command: String) -> Result<serde_json::Value,
     log::info!("Validating hook command syntax");
 
     // Validate syntax without executing
-    let mut cmd = std::process::Command::new("bash");
+    let mut cmd = crate::claude_binary::hidden_std_command("bash");
     cmd.arg("-n") // Syntax check only
         .arg("-c")
         .arg(&command);

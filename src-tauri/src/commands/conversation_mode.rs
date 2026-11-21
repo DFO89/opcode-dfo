@@ -119,14 +119,14 @@ fn stop_voice() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("taskkill")
+        let _ = crate::claude_binary::hidden_std_command("taskkill")
             .args(["/F", "/T", "/FI", &format!("PID eq {}", pid), "/FI", "IMAGENAME eq powershell.exe"])
             .creation_flags(0x08000000)
             .output();
     }
     #[cfg(not(windows))]
     {
-        let _ = std::process::Command::new("kill").arg(pid.to_string()).output();
+        let _ = crate::claude_binary::hidden_std_command("kill").arg(pid.to_string()).output();
     }
     let _ = fs::remove_file(&pid_file);
 }
