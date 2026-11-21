@@ -47,6 +47,53 @@ pub async fn set_conversation_mode(on: bool) -> Result<bool, String> {
     Ok(path.is_file())
 }
 
+const SETTINGS_FILE_NAME: &str = "tts_settings.json";
+/// Piper length_scale the hook uses when no setting is saved (lower is faster).
+const DEFAULT_LENGTH_SCALE: f64 = 0.4;
+const MIN_LENGTH_SCALE: f64 = 0.15;
+const MAX_LENGTH_SCALE: f64 = 0.8;
+
+fn settings_path() -> Result<PathBuf, String> {
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| "Could not find the home directory".to_string())?;
+    Ok(home.join(".claude").join("hooks").join(SETTINGS_FILE_NAME))
+}
+
+/// Reads the saved Piper length_scale from ~/.claude/hooks/tts_settings.json.
+/// Falls back to the default (0.4) when the file is missing or unreadable.
+#[tauri::command]
+pub async fn get_voice_length_scale() -> Result<f64, String> {
+    let value = settings_path()
+        .ok()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.get("length_scale").and_then(|n| n.as_f64()))
+        .filter(|n| n.is_finite())
+        .unwrap_or(DEFAULT_LENGTH_SCALE);
+    Ok(value.clamp(MIN_LENGTH_SCALE, MAX_LENGTH_SCALE))
+}
+
+/// Saves the Piper length_scale the TTS Stop hook passes to speak.ps1 as -Speed.
+/// Returns the clamped value that was written.
+#[tauri::command]
+pub async fn set_voice_length_scale(length_scale: f64) -> Result<f64, String> {
+    if !length_scale.is_finite() {
+        return Err("Voice speed must be a number".to_string());
+    }
+    let value = (length_scale.clamp(MIN_LENGTH_SCALE, MAX_LENGTH_SCALE) * 1000.0).round() / 1000.0;
+    let path = settings_path()?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
+    }
+    let body = serde_json::json!({ "length_scale": value }).to_string();
+    fs::write(&path, body).map_err(|e| format!("Failed to write {}: {}", path.display(), e))?;
+    Ok(value)
+}
+
 /// Stops the reply that is playing right now, without changing the on/off state.
 #[tauri::command]
 pub async fn stop_voice_playback() -> Result<(), String> {
