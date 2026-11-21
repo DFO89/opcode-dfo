@@ -1083,6 +1083,11 @@ export const api = {
     return apiCall<void>("stop_voice_playback");
   },
 
+  /** Restarts the reply being read aloud at the saved speed (DFO fork). True if one was playing. */
+  async restartVoicePlayback(): Promise<boolean> {
+    return apiCall<boolean>("restart_voice_playback");
+  },
+
   /**
    * Cancels the currently running Claude Code execution
    * @param sessionId - Optional session ID to cancel a specific session

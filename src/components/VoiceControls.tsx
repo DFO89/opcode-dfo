@@ -77,11 +77,34 @@ export function useVoiceSettings() {
     broadcast({ speed: mult });
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
+      saveTimer = null;
       api
         .setVoiceLengthScale(BASE_LENGTH_SCALE / mult)
         .then(() => setStatus("Saved. Applies to the next reply."))
         .catch((e) => setStatus(`Could not save: ${getErrorMessage(e)}`));
     }, 300);
+  }, []);
+
+  /**
+   * DFO fork: save now and, if a reply is playing, start it over at this speed.
+   * Called when the slider is released or a speed mark is clicked, not mid-drag.
+   */
+  const commitSpeed = useCallback(async (mult: number) => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+    setSpeedState(mult);
+    broadcast({ speed: mult });
+    try {
+      await api.setVoiceLengthScale(BASE_LENGTH_SCALE / mult);
+      const restarted = await api.restartVoicePlayback();
+      setStatus(
+        restarted
+          ? `Restarting the current reply at ${formatSpeed(mult)}`
+          : "Saved. Applies to the next reply."
+      );
+    } catch (e) {
+      setStatus(`Could not save: ${getErrorMessage(e)}`);
+    }
   }, []);
 
   const setShowInline = useCallback((value: boolean) => {
@@ -92,7 +115,7 @@ export function useVoiceSettings() {
     });
   }, []);
 
-  return { speed, showInline, status, setSpeed, setShowInline };
+  return { speed, showInline, status, setSpeed, commitSpeed, setShowInline };
 }
 
 /** Voice on/off state mirrored from the flag file, synced via the existing event. */
@@ -130,7 +153,7 @@ function useVoiceOn() {
 
 /** The voice controls themselves. Rendered in the chat popover and the Voice settings tab. */
 export const VoiceControls: React.FC = () => {
-  const { speed, showInline, status, setSpeed, setShowInline } = useVoiceSettings();
+  const { speed, showInline, status, setSpeed, commitSpeed, setShowInline } = useVoiceSettings();
   const { isOn, busy, toggle } = useVoiceOn();
 
   return (
@@ -159,6 +182,12 @@ export const VoiceControls: React.FC = () => {
           value={speed}
           aria-label="Voice speed"
           onChange={(e) => setSpeed(Number(e.target.value))}
+          onPointerUp={(e) => commitSpeed(Number(e.currentTarget.value))}
+          onKeyUp={(e) => {
+            if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
+              commitSpeed(Number(e.currentTarget.value));
+            }
+          }}
           className="w-full accent-primary cursor-pointer"
         />
         <div className="relative h-8" role="group" aria-label="Speed presets">
@@ -169,7 +198,7 @@ export const VoiceControls: React.FC = () => {
               <button
                 key={m}
                 type="button"
-                onClick={() => setSpeed(m)}
+                onClick={() => commitSpeed(m)}
                 aria-label={`Set speed to ${formatSpeed(m)}`}
                 aria-pressed={active}
                 // 16px approximates the native thumb so marks line up with the thumb centre

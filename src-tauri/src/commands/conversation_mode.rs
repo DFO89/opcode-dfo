@@ -101,6 +101,76 @@ pub async fn stop_voice_playback() -> Result<(), String> {
     Ok(())
 }
 
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+}
+
+/// PID from tts_speak.pid, if that process is still a running powershell.exe.
+#[cfg(windows)]
+fn playing_voice_pid(home: &std::path::Path) -> Option<u32> {
+    use std::os::windows::process::CommandExt;
+    let raw = fs::read_to_string(home.join(".claude").join("hooks").join("tts_speak.pid")).ok()?;
+    let pid = raw.trim().parse::<u32>().ok()?;
+    let out = crate::claude_binary::hidden_std_command("tasklist")
+        .args(["/FI", &format!("PID eq {}", pid), "/FI", "IMAGENAME eq powershell.exe", "/NH", "/FO", "CSV"])
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.contains(&format!("\"{}\"", pid)).then_some(pid)
+}
+
+/// DFO fork: if a reply is being read aloud, start it over at the saved speed.
+/// Piper renders a whole reply before playback, so a true live speed change is
+/// not possible; restarting is the closest. Returns true when it restarted.
+#[tauri::command]
+pub async fn restart_voice_playback() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let home = home_dir().ok_or_else(|| "Could not find the home directory".to_string())?;
+        if playing_voice_pid(&home).is_none() {
+            return Ok(false);
+        }
+        let hooks = home.join(".claude").join("hooks");
+        let text_file = hooks.join("tts_current.txt");
+        if !text_file.is_file() {
+            return Ok(false);
+        }
+        let speed = get_voice_length_scale().await?;
+        stop_voice();
+
+        let script = home.join("speak.ps1");
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .arg("-TextFile")
+            .arg(&text_file)
+            .arg("-Speed")
+            .arg(speed.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        // Hidden console + own process group; break away from any job so the
+        // voice keeps playing even if Opcode closes, same as the hook does.
+        const BASE: u32 = 0x08000000 | 0x00000200;
+        let child = cmd
+            .creation_flags(BASE | 0x01000000)
+            .spawn()
+            .or_else(|_| cmd.creation_flags(BASE).spawn())
+            .map_err(|e| format!("Could not restart the voice: {}", e))?;
+        let _ = fs::write(hooks.join("tts_speak.pid"), child.id().to_string());
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
 /// Kills the speak.ps1 process the TTS Stop hook started. The hook writes its
 /// PID to ~/.claude/hooks/tts_speak.pid. The IMAGENAME filter means a recycled
 /// PID that is not powershell.exe is never touched.
