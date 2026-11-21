@@ -28,6 +28,7 @@ import { SlashCommandsManager } from "./SlashCommandsManager";
 import { ProxySettings } from "./ProxySettings";
 import { useTrackEvent } from "@/hooks";
 import { AppearancePanel } from "./AppearancePanel";
+import { VoiceTab } from "./VoiceTab";
 import { analytics } from "@/lib/analytics";
 import { TabPersistenceService } from "@/services/tabPersistence";
 
@@ -391,9 +392,10 @@ export const Settings: React.FC<SettingsProps> = ({
       ) : (
         <div className="flex-1 overflow-y-auto p-6">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-            <TabsList className="grid grid-cols-9 w-full mb-6 h-auto p-1">
+            <TabsList className="grid grid-cols-10 w-full mb-6 h-auto p-1">
               <TabsTrigger value="general" className="py-2.5 px-3">General</TabsTrigger>
               <TabsTrigger value="appearance" className="py-2.5 px-3">Appearance</TabsTrigger>
+              <TabsTrigger value="voice" className="py-2.5 px-3">Voice</TabsTrigger>
               <TabsTrigger value="permissions" className="py-2.5 px-3">Permissions</TabsTrigger>
               <TabsTrigger value="environment" className="py-2.5 px-3">Environment</TabsTrigger>
               <TabsTrigger value="advanced" className="py-2.5 px-3">Advanced</TabsTrigger>
@@ -403,6 +405,11 @@ export const Settings: React.FC<SettingsProps> = ({
               <TabsTrigger value="proxy" className="py-2.5 px-3">Proxy</TabsTrigger>
             </TabsList>
             
+            {/* Voice (DFO fork) */}
+            <TabsContent value="voice" className="mt-6">
+              <VoiceTab />
+            </TabsContent>
+
             {/* Appearance (DFO theme panel) */}
             <TabsContent value="appearance" className="mt-6">
               <AppearancePanel />
