@@ -579,8 +579,9 @@ export const AppearancePanel: React.FC = () => {
         )}
       </Card>
 
-      {/* DFO fork: remaining cards flow in a responsive grid, one column when narrow */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+      {/* DFO fork: two independent columns so cards stack tight (no grid row gaps); one column when narrow */}
+      <div className="flex flex-col xl:flex-row gap-6 items-start">
+      <div className="flex flex-col gap-6 w-full xl:flex-1 min-w-0">
       {/* Typography */}
       <Card className="p-6 space-y-5">
         <h3 className="text-heading-4">Text</h3>
@@ -620,6 +621,67 @@ export const AppearancePanel: React.FC = () => {
         />
       </Card>
 
+      {/* Layout */}
+      <Card className="p-6 space-y-5">
+        <h3 className="text-heading-4">Chat layout</h3>
+        <div className="flex items-center justify-between">
+          <div>
+            <Label htmlFor="full-width">Full width</Label>
+            <p className="text-caption text-muted-foreground mt-0.5">Let the chat fill the window</p>
+          </div>
+          <Switch
+            id="full-width"
+            checked={fullWidth}
+            onCheckedChange={(on) =>
+              setAppearance({ chatMaxWidth: on ? "full" : CHAT_WIDTH_RANGE.default })
+            }
+          />
+        </div>
+        <SliderRow
+          label="Chat width"
+          hint="Max width of the message column (margins grow as it shrinks)"
+          value={fullWidth ? CHAT_WIDTH_RANGE.max : (appearance.chatMaxWidth as number)}
+          range={CHAT_WIDTH_RANGE}
+          step={8}
+          disabled={fullWidth}
+          onChange={(v) => setAppearance({ chatMaxWidth: v })}
+        />
+        <div className="flex items-center justify-between">
+          <div>
+            <Label htmlFor="message-depth">Message box depth</Label>
+            <p className="text-caption text-muted-foreground mt-0.5">
+              A soft glow around messages on dark themes, a subtle shadow on light ones
+            </p>
+          </div>
+          <Switch
+            id="message-depth"
+            checked={appearance.messageDepth}
+            onCheckedChange={(on) => setAppearance({ messageDepth: on })}
+          />
+        </div>
+        <SliderRow
+          label="Message spacing"
+          hint="Gap between messages"
+          value={appearance.messageGap}
+          range={MESSAGE_GAP_RANGE}
+          onChange={(v) => setAppearance({ messageGap: v })}
+        />
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <Label htmlFor="show-reply-stats">Show reply stats (cost, time, turns)</Label>
+            <p className="text-caption text-muted-foreground mt-0.5">
+              The small line under Claude's replies
+            </p>
+          </div>
+          <Switch
+            id="show-reply-stats"
+            checked={appearance.showReplyStats}
+            onCheckedChange={(on) => setAppearance({ showReplyStats: on })}
+          />
+        </div>
+      </Card>
+      </div>
+      <div className="flex flex-col gap-6 w-full xl:flex-1 min-w-0">
       {/* Conversation text: separate font and color for typing, sent, and replies */}
       <Card className="p-6 space-y-4">
         <div className="flex items-start justify-between gap-4">
@@ -685,72 +747,13 @@ export const AppearancePanel: React.FC = () => {
         />
       </Card>
 
-      {/* Layout */}
-      <Card className="p-6 space-y-5">
-        <h3 className="text-heading-4">Chat layout</h3>
-        <div className="flex items-center justify-between">
-          <div>
-            <Label htmlFor="full-width">Full width</Label>
-            <p className="text-caption text-muted-foreground mt-0.5">Let the chat fill the window</p>
-          </div>
-          <Switch
-            id="full-width"
-            checked={fullWidth}
-            onCheckedChange={(on) =>
-              setAppearance({ chatMaxWidth: on ? "full" : CHAT_WIDTH_RANGE.default })
-            }
-          />
-        </div>
-        <SliderRow
-          label="Chat width"
-          hint="Max width of the message column (margins grow as it shrinks)"
-          value={fullWidth ? CHAT_WIDTH_RANGE.max : (appearance.chatMaxWidth as number)}
-          range={CHAT_WIDTH_RANGE}
-          step={8}
-          disabled={fullWidth}
-          onChange={(v) => setAppearance({ chatMaxWidth: v })}
-        />
-        <div className="flex items-center justify-between">
-          <div>
-            <Label htmlFor="message-depth">Message box depth</Label>
-            <p className="text-caption text-muted-foreground mt-0.5">
-              A soft glow around messages on dark themes, a subtle shadow on light ones
-            </p>
-          </div>
-          <Switch
-            id="message-depth"
-            checked={appearance.messageDepth}
-            onCheckedChange={(on) => setAppearance({ messageDepth: on })}
-          />
-        </div>
-        <SliderRow
-          label="Message spacing"
-          hint="Gap between messages"
-          value={appearance.messageGap}
-          range={MESSAGE_GAP_RANGE}
-          onChange={(v) => setAppearance({ messageGap: v })}
-        />
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <Label htmlFor="show-reply-stats">Show reply stats (cost, time, turns)</Label>
-            <p className="text-caption text-muted-foreground mt-0.5">
-              The small line under Claude's replies
-            </p>
-          </div>
-          <Switch
-            id="show-reply-stats"
-            checked={appearance.showReplyStats}
-            onCheckedChange={(on) => setAppearance({ showReplyStats: on })}
-          />
-        </div>
-      </Card>
-      </div>
-
       <div className="flex justify-end">
         <Button variant="outline" size="sm" onClick={() => resetToDefaults()}>
           <RotateCcw className="h-3.5 w-3.5 mr-2" />
           Reset appearance to defaults
         </Button>
+      </div>
+      </div>
       </div>
     </div>
   );
