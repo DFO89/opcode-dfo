@@ -191,6 +191,139 @@ function sessionCost(messages: ClaudeStreamMessage[]): number | null {
   return seen ? total : null;
 }
 
+// DFO fork: plan usage. Claude Code emits a rate_limit_event on every prompt
+// with utilization (0..1) and reset time (unix seconds) for the 5-hour and
+// 7-day windows. Plan limits are account-wide, so the newest reading is cached
+// app-wide and broadcast to every open status bar.
+const PLAN_USAGE_KEY = "opcode.planUsage";
+const PLAN_USAGE_EVENT = "opcode:plan-usage";
+const PLAN_WARN_PERCENT = 80;
+
+interface PlanWindow {
+  utilization: number; // 0..1
+  resetsAt: number | null; // unix seconds
+  status?: string;
+}
+interface PlanUsage {
+  fiveHour: PlanWindow | null;
+  sevenDay: PlanWindow | null;
+  seenAt: number; // ms, when this reading arrived
+}
+
+function parseWindow(w: any): PlanWindow | null {
+  if (!w || typeof w !== "object") return null;
+  const u = Number(w.utilization);
+  if (!Number.isFinite(u)) return null;
+  const r = Number(w.resetsAt);
+  return { utilization: u, resetsAt: Number.isFinite(r) && r > 0 ? r : null, status: w.status };
+}
+
+/** Newest rate_limit_event in this session's messages, if any. */
+function latestPlanUsage(messages: ClaudeStreamMessage[]): Omit<PlanUsage, "seenAt"> | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i] as any;
+    if (msg.type !== "rate_limit_event") continue;
+    const windows = msg.rate_limit_info?.unifiedWindows;
+    const fiveHour = parseWindow(windows?.five_hour);
+    const sevenDay = parseWindow(windows?.seven_day);
+    if (fiveHour || sevenDay) return { fiveHour, sevenDay };
+  }
+  return null;
+}
+
+function readPlanUsage(): PlanUsage | null {
+  try {
+    const raw = localStorage.getItem(PLAN_USAGE_KEY);
+    return raw ? (JSON.parse(raw) as PlanUsage) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storePlanUsage(usage: PlanUsage) {
+  try {
+    localStorage.setItem(PLAN_USAGE_KEY, JSON.stringify(usage));
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new CustomEvent(PLAN_USAGE_EVENT, { detail: usage }));
+}
+
+/**
+ * Within one window usage only climbs, so a reading is newer if its window
+ * resets later, or resets at the same time with equal or higher use.
+ */
+function isNewerPlan(a: Omit<PlanUsage, "seenAt">, b: Omit<PlanUsage, "seenAt">): boolean {
+  const wa = a.fiveHour ?? a.sevenDay;
+  const wb = b.fiveHour ?? b.sevenDay;
+  if (!wa || !wb) return true;
+  const ra = wa.resetsAt ?? 0;
+  const rb = wb.resetsAt ?? 0;
+  if (ra !== rb) return ra > rb;
+  const sa = a.sevenDay?.utilization ?? 0;
+  const sb = b.sevenDay?.utilization ?? 0;
+  return wa.utilization >= wb.utilization && sa >= sb;
+}
+
+/** "3:30 PM" today, "Tue 9:00 AM" within a week, else a date. */
+function formatReset(unixSeconds: number): string {
+  const d = new Date(unixSeconds * 1000);
+  const now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return time;
+  const days = (d.getTime() - now.getTime()) / 86_400_000;
+  if (days < 6.5) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** "2h 14m", "45m", "3d 4h" until the reset. */
+function formatUntil(unixSeconds: number): string {
+  const mins = Math.max(0, Math.round((unixSeconds * 1000 - Date.now()) / 60_000));
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ${mins % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+/** A window whose reset time has passed is back to 0%. */
+function effectiveUtilization(w: PlanWindow): number {
+  if (w.resetsAt && w.resetsAt * 1000 <= Date.now()) return 0;
+  return w.utilization;
+}
+
+const PlanMeter: React.FC<{ label: string; longLabel: string; window: PlanWindow; seenAt: number }> = ({
+  label,
+  longLabel,
+  window: w,
+  seenAt,
+}) => {
+  const reset = w.resetsAt && w.resetsAt * 1000 > Date.now() ? w.resetsAt : null;
+  const used = Math.min(100, Math.max(0, effectiveUtilization(w) * 100));
+  const warn = used >= PLAN_WARN_PERCENT || (w.status && w.status !== "allowed");
+  const tooltip = [
+    `${longLabel}: ${Math.round(used)}% used, ${Math.round(100 - used)}% left`,
+    reset ? `Resets ${formatReset(reset)} (in ${formatUntil(reset)})` : w.resetsAt ? "Window has reset" : null,
+    `Last reading ${new Date(seenAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}, updates with each prompt`,
+  ]
+    .filter(Boolean)
+    .join(". ");
+  return (
+    <TooltipSimple content={tooltip} side="top">
+      <div className={cn("flex items-center gap-1.5 cursor-default whitespace-nowrap", warn && "text-amber-500")}>
+        <span className="opacity-70">{label}</span>
+        <div className="h-2 w-12 rounded-full bg-muted overflow-hidden shrink-0">
+          <div
+            className={cn("h-full rounded-full transition-all duration-300", warn ? "bg-amber-500" : "bg-primary/70")}
+            style={{ width: `${used}%` }}
+          />
+        </div>
+        <span className="font-mono text-xs">{Math.round(used)}%</span>
+        {reset && <span className="opacity-70">· {formatUntil(reset)}</span>}
+      </div>
+    </TooltipSimple>
+  );
+};
+
 // Context windows the stream has reported, keyed by model id and by family,
 // remembered across sessions so a fresh chat can show the real size early.
 const knownWindows = new Map<string, number>();
@@ -263,6 +396,34 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     [messages, modelInUse]
   );
   const cost = useMemo(() => sessionCost(messages), [messages]);
+
+  // Plan usage: start from the app-wide cache, take this session's newest
+  // reading, and follow readings from other tabs. A 1-minute tick keeps the
+  // "time until reset" fresh.
+  const [planUsage, setPlanUsage] = useState<PlanUsage | null>(readPlanUsage);
+  const [, setTick] = useState(0);
+  const sessionPlan = useMemo(() => latestPlanUsage(messages), [messages]);
+  const sessionPlanJson = sessionPlan ? JSON.stringify(sessionPlan) : null;
+  const lastStoredPlanRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionPlan || !sessionPlanJson || lastStoredPlanRef.current === sessionPlanJson) return;
+    lastStoredPlanRef.current = sessionPlanJson;
+    // A remounted bar can replay an old reading; never let it overwrite a newer one.
+    const cached = readPlanUsage();
+    if (cached && !isNewerPlan(sessionPlan, cached)) return;
+    const usage: PlanUsage = { ...sessionPlan, seenAt: Date.now() };
+    setPlanUsage(usage);
+    storePlanUsage(usage);
+  }, [sessionPlanJson]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const onUsage = (e: Event) => setPlanUsage((e as CustomEvent<PlanUsage>).detail);
+    window.addEventListener(PLAN_USAGE_EVENT, onUsage);
+    const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
+    return () => {
+      window.removeEventListener(PLAN_USAGE_EVENT, onUsage);
+      window.clearInterval(id);
+    };
+  }, []);
 
   // Per-session cache: result messages are not part of saved history, so keep
   // the last reported window even after the session reloads from disk.
@@ -368,6 +529,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         <TooltipSimple content="Cost of the prompts sent in this window" side="top">
           <span className="font-mono cursor-default">{formatCost(cost)}</span>
         </TooltipSimple>
+      )}
+
+      {planUsage?.fiveHour && (
+        <PlanMeter label="5h" longLabel="5-hour session limit" window={planUsage.fiveHour} seenAt={planUsage.seenAt} />
+      )}
+      {planUsage?.sevenDay && (
+        <PlanMeter label="Week" longLabel="Weekly limit" window={planUsage.sevenDay} seenAt={planUsage.seenAt} />
       )}
 
       {rightSlot && <div className="ml-auto flex items-center gap-1">{rightSlot}</div>}
