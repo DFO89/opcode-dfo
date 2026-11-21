@@ -15,6 +15,7 @@ import {
   CHAT_WIDTH_RANGE,
   MESSAGE_GAP_RANGE,
   DEFAULT_FONT_FAMILY,
+  DEFAULT_PROMPT_FONT_FAMILY,
   contrastRatio,
   isHexColor,
   toHexColor,
@@ -245,6 +246,10 @@ export const AppearancePanel: React.FC = () => {
 
   const [fontDraft, setFontDraft] = useState(appearance.fontFamily);
   useEffect(() => setFontDraft(appearance.fontFamily), [appearance.fontFamily]);
+  const [promptFontDraft, setPromptFontDraft] = useState(appearance.promptFontFamily);
+  useEffect(() => setPromptFontDraft(appearance.promptFontFamily), [appearance.promptFontFamily]);
+  const commitPromptFont = () =>
+    setAppearance({ promptFontFamily: promptFontDraft.trim() || DEFAULT_PROMPT_FONT_FAMILY });
 
   const activePresetId =
     theme === "custom"
@@ -470,9 +475,9 @@ export const AppearancePanel: React.FC = () => {
       <Card className="p-6 space-y-5">
         <h3 className="text-heading-4">Text</h3>
         <div className="space-y-2">
-          <Label htmlFor="font-family">Font</Label>
+          <Label htmlFor="font-family">Chat font</Label>
           <p className="text-caption text-muted-foreground">
-            Any font installed on this PC. Code blocks stay monospace.
+            Any font installed on this PC. Used for replies and the app. Code blocks stay monospace.
           </p>
           <div className="flex gap-2">
             <Input
@@ -494,6 +499,25 @@ export const AppearancePanel: React.FC = () => {
               ))}
             </datalist>
           </div>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="prompt-font-family">Prompt font</Label>
+          <p className="text-caption text-muted-foreground">
+            The font of the box you type into, so your writing looks different from replies.
+          </p>
+          <Input
+            id="prompt-font-family"
+            list="dfo-font-suggestions"
+            value={promptFontDraft}
+            placeholder={DEFAULT_PROMPT_FONT_FAMILY}
+            onChange={(e) => setPromptFontDraft(e.target.value)}
+            onBlur={commitPromptFont}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitPromptFont();
+            }}
+            className="max-w-sm"
+            style={{ fontFamily: promptFontDraft || undefined }}
+          />
         </div>
         <SliderRow
           label="Chat text size"
