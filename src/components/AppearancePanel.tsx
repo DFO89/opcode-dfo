@@ -91,7 +91,12 @@ const ColorField: React.FC<{
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
-        <Label htmlFor={`color-${name}`} className="text-caption">{prettyKey(name)}</Label>
+        <div>
+          <Label htmlFor={`color-${name}`} className="text-caption">{prettyKey(name)}</Label>
+          {COLOR_HINTS[name] && (
+            <p className="text-[11px] leading-tight text-muted-foreground">{COLOR_HINTS[name]}</p>
+          )}
+        </div>
         {ratio !== null && (
           <span
             className={cn(
@@ -133,11 +138,34 @@ const ColorField: React.FC<{
 };
 
 /** Slider with a local value so dragging stays smooth while the theme commits in the background. */
-/** Suggested trio for dark themes: warm amber while typing, iMessage-style blue once sent, soft off-white replies. */
-const SUGGESTED_TEXT_COLORS = {
-  promptTextColor: "#f5c97a",
-  userTextColor: "#8ab4f8",
-  assistantTextColor: "#d9d6e0",
+/** Suggested trios for dark themes (typing, sent, replies). The button cycles through them. */
+const SUGGESTED_TEXT_SETS = [
+  { name: "Amber, blue, soft white", promptTextColor: "#f5c97a", userTextColor: "#8ab4f8", assistantTextColor: "#d9d6e0" },
+  { name: "Dracula", promptTextColor: "#ffb86c", userTextColor: "#bd93f9", assistantTextColor: "#8ff0a4" },
+  { name: "Lemon, lilac, mint", promptTextColor: "#f1fa8c", userTextColor: "#caa9fa", assistantTextColor: "#b8f2c8" },
+  { name: "Ember", promptTextColor: "#ff9e64", userTextColor: "#f7768e", assistantTextColor: "#e0def4" },
+  { name: "Ocean", promptTextColor: "#7dcfff", userTextColor: "#9ece6a", assistantTextColor: "#c0caf5" },
+];
+
+/** Plain-English meaning of each theme color, shown under its name. */
+const COLOR_HINTS: Record<string, string> = {
+  background: "Window background",
+  foreground: "Normal text everywhere (Conversation text below can override it)",
+  card: "Panels and cards",
+  cardForeground: "Text on panels and cards",
+  primary: "Buttons, links, highlights, and the tint of Claude's reply box",
+  primaryForeground: "Text on main buttons",
+  secondary: "Secondary buttons",
+  secondaryForeground: "Text on secondary buttons",
+  muted: "Subtle fills, including the tint of your message box",
+  mutedForeground: "Hints, labels, and small print",
+  accent: "Hovered and selected items",
+  accentForeground: "Text on hovered items",
+  destructive: "Errors and delete buttons",
+  destructiveForeground: "Text on delete buttons",
+  border: "Borders and dividers",
+  input: "Borders of input boxes, including the prompt box",
+  ring: "Outline around the focused control",
 };
 
 /** One row of the Conversation text card: a font box and a color picker, each with a default. */
@@ -349,6 +377,8 @@ export const AppearancePanel: React.FC = () => {
       : undefined;
 
   const fullWidth = appearance.chatMaxWidth === "full";
+  const [suggestIndex, setSuggestIndex] = useState(0);
+  const [suggestName, setSuggestName] = useState<string | null>(null);
 
   return (
     <div className="space-y-6">
@@ -622,14 +652,25 @@ export const AppearancePanel: React.FC = () => {
               Empty boxes use the chat font and theme color.
             </p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setAppearance(SUGGESTED_TEXT_COLORS)}
-            title="Warm amber while typing, blue once sent, soft off-white replies (made for dark themes)"
-          >
-            Suggested colors
-          </Button>
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const next = SUGGESTED_TEXT_SETS[suggestIndex % SUGGESTED_TEXT_SETS.length];
+                const { name: _name, ...colors } = next;
+                setAppearance(colors);
+                setSuggestIndex((i) => i + 1);
+                setSuggestName(next.name);
+              }}
+              title="Click again to cycle through 5 color sets made for dark themes"
+            >
+              Suggested colors
+            </Button>
+            {suggestName && (
+              <span className="text-[11px] text-muted-foreground">{suggestName}, click for next</span>
+            )}
+          </div>
         </div>
         <ConversationRow
           id="prompt"
@@ -691,6 +732,19 @@ export const AppearancePanel: React.FC = () => {
           disabled={fullWidth}
           onChange={(v) => setAppearance({ chatMaxWidth: v })}
         />
+        <div className="flex items-center justify-between">
+          <div>
+            <Label htmlFor="message-depth">Message box depth</Label>
+            <p className="text-caption text-muted-foreground mt-0.5">
+              A soft glow around messages on dark themes, a subtle shadow on light ones
+            </p>
+          </div>
+          <Switch
+            id="message-depth"
+            checked={appearance.messageDepth}
+            onCheckedChange={(on) => setAppearance({ messageDepth: on })}
+          />
+        </div>
         <SliderRow
           label="Message spacing"
           hint="Gap between messages"

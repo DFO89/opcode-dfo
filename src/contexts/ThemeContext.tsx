@@ -21,6 +21,8 @@ export interface AppearanceSettings {
   promptTextColor: string;
   userTextColor: string;
   assistantTextColor: string;
+  /** Soft shadow (light themes) or glow (dark themes) around message boxes. */
+  messageDepth: boolean;
   /** Chat text size in px (16 = 100%). Scales only the chat messages, via --dfo-chat-zoom. */
   fontSize: number;
   /** Max width of the chat column in px, or 'full'. Exposed as --dfo-chat-max-width. */
@@ -115,6 +117,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   promptTextColor: '',
   userTextColor: '',
   assistantTextColor: '',
+  messageDepth: true,
   fontSize: FONT_SIZE_RANGE.default,
   chatMaxWidth: CHAT_WIDTH_RANGE.default,
   messageGap: MESSAGE_GAP_RANGE.default,
@@ -498,6 +501,7 @@ const sanitizeAppearance = (raw: unknown): AppearanceSettings => {
     promptTextColor: optionalColor(a.promptTextColor),
     userTextColor: optionalColor(a.userTextColor),
     assistantTextColor: optionalColor(a.assistantTextColor),
+    messageDepth: a.messageDepth !== false,
     fontSize: clampInt(a.fontSize, FONT_SIZE_RANGE),
     chatMaxWidth: a.chatMaxWidth === 'full' ? 'full' : clampInt(a.chatMaxWidth, CHAT_WIDTH_RANGE),
     messageGap: clampInt(a.messageGap, MESSAGE_GAP_RANGE),
@@ -546,6 +550,11 @@ const computeDocumentStyle = (
   vars['--dfo-prompt-text'] = appearance.promptTextColor || null;
   vars['--dfo-user-text'] = appearance.userTextColor || null;
   vars['--dfo-assistant-text'] = appearance.assistantTextColor || null;
+  vars['--dfo-bubble-shadow'] = !appearance.messageDepth
+    ? null
+    : light
+      ? '0 1px 3px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.05)'
+      : '0 0 18px -6px color-mix(in srgb, var(--color-primary) 45%, transparent)';
   // Chat-only scaling (11.21.26): the old whole-app root font size is cleared.
   vars['--dfo-base-font-size'] = null;
   vars['--dfo-chat-zoom'] = String(appearance.fontSize / FONT_SIZE_RANGE.default);

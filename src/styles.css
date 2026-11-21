@@ -570,6 +570,11 @@ html.is-macos body {
   color: var(--dfo-assistant-text, var(--color-foreground));
   font-family: var(--dfo-assistant-font, inherit);
 }
+/* Message box depth: soft drop shadow on light themes, faint glow on dark.
+   ThemeContext sets --dfo-bubble-shadow only when the setting is on. */
+.dfo-bubble {
+  box-shadow: var(--dfo-bubble-shadow, none);
+}
 .dfo-user-text {
   color: var(--dfo-user-text, inherit);
   font-family: var(--dfo-user-font, inherit);

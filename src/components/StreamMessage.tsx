@@ -237,7 +237,7 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
 
   // Assistant reply card with a hover copy button at the bottom-right
   const renderReplyCard = (body: React.ReactNode, copyText: string, cardClassName?: string) => (
-    <Card className={cn("group/reply border-primary/20 bg-primary/5", cardClassName)}>
+    <Card className={cn("group/reply border-primary/20 bg-primary/5 dfo-bubble", cardClassName)}>
       <CardContent className="p-4">
         <div className="flex items-start gap-3">
           <Bot className="h-5 w-5 text-primary mt-0.5" />
@@ -794,7 +794,7 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
       }
 
       return (
-        <Card className={cn("border-muted-foreground/20 bg-muted/20", className)}>
+        <Card className={cn("border-muted-foreground/20 bg-muted/20 dfo-bubble", className)}>
           <CardContent className="p-4">
             <div className="flex items-start gap-3">
               <User className="h-5 w-5 text-muted-foreground mt-0.5" />
