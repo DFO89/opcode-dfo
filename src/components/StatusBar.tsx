@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Cpu, Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TooltipSimple } from "@/components/ui/tooltip-modern";
@@ -9,6 +9,23 @@ const FALLBACK_CONTEXT_WINDOW = 200_000;
 /** Above this share of the window the bar turns amber. */
 const WARN_PERCENT = 75;
 const WINDOW_CACHE_KEY = "opcode.contextWindows";
+// DFO fork: the context bar is wider by default and can be resized with a drag handle.
+const BAR_WIDTH_KEY = "opcode.contextBarWidth";
+const BAR_WIDTH_DEFAULT = 160;
+const BAR_WIDTH_MIN = 64;
+const BAR_WIDTH_MAX = 480;
+
+const clampBarWidth = (w: number) => Math.min(BAR_WIDTH_MAX, Math.max(BAR_WIDTH_MIN, Math.round(w)));
+
+function readBarWidth(): number {
+  try {
+    const v = Number(localStorage.getItem(BAR_WIDTH_KEY));
+    if (Number.isFinite(v) && v > 0) return clampBarWidth(v);
+  } catch {
+    /* storage unavailable */
+  }
+  return BAR_WIDTH_DEFAULT;
+}
 
 interface StatusBarProps {
   /** Messages of this session (live stream plus loaded history) */
@@ -215,6 +232,28 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   rightSlot,
   className,
 }) => {
+  const [barWidth, setBarWidth] = useState(readBarWidth);
+  const barWidthRef = useRef(barWidth);
+  barWidthRef.current = barWidth;
+
+  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = barWidthRef.current;
+    const onMove = (ev: PointerEvent) => setBarWidth(clampBarWidth(startW + ev.clientX - startX));
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      try {
+        localStorage.setItem(BAR_WIDTH_KEY, String(barWidthRef.current));
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
   const { model: assistantModel, used } = useMemo(() => latestAssistantUsage(messages), [messages]);
   const initModel = useMemo(() => latestInitModel(messages), [messages]);
   const modelInUse = assistantModel || initModel;
@@ -278,7 +317,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   return (
     <div
       className={cn(
-        "flex items-center gap-3 px-5 pt-1.5 text-[11px] leading-none text-muted-foreground select-none",
+        "flex flex-wrap items-center gap-x-3 gap-y-1.5 px-5 pt-1.5 text-[11px] leading-none text-muted-foreground select-none",
         className
       )}
     >
@@ -294,8 +333,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
       <TooltipSimple content={contextTooltip} side="top">
         <div className={cn("flex items-center gap-1.5 cursor-default", warn && "text-amber-500")}>
-          <Gauge className="h-3 w-3" />
-          <div className="h-1.5 w-16 rounded-full bg-muted overflow-hidden">
+          <Gauge className="h-3.5 w-3.5" />
+          <div
+            className="h-3 rounded-full bg-muted overflow-hidden shrink-0 max-w-[40vw]"
+            style={{ width: barWidth }}
+          >
             <div
               className={cn(
                 "h-full rounded-full transition-all duration-300",
@@ -304,8 +346,18 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               style={{ width: `${percent}%` }}
             />
           </div>
-          <span className="font-mono">{percentLabel}</span>
-          <span className="opacity-70">
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Drag to resize the context bar"
+            title="Drag to resize the context bar"
+            onPointerDown={startResize}
+            className="h-4 w-2 -ml-1 cursor-ew-resize touch-none flex items-center justify-center rounded hover:bg-accent/60"
+          >
+            <span className="h-3 w-0.5 rounded bg-current opacity-50" />
+          </div>
+          <span className="font-mono text-xs">{percentLabel}</span>
+          <span className="opacity-70 whitespace-nowrap">
             of {formatTokens(contextWindow)}
             {isEstimate ? " (est.)" : ""}
           </span>

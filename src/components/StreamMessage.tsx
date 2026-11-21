@@ -178,7 +178,7 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
   const [toolResults, setToolResults] = useState<Map<string, any>>(new Map());
   
   // Get current theme
-  const { theme } = useTheme();
+  const { theme, appearance } = useTheme();
   const syntaxTheme = getClaudeSyntaxTheme(theme);
   
   // Extract all tool results from stream messages
@@ -809,7 +809,8 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
     // message, so this is just one muted stats line (or a clear error card)
     if (message.type === "result") {
       const isError = message.is_error || message.subtype?.includes("error");
-      const stats = formatResultStats(message);
+      // DFO fork: stats line is hidden unless Appearance > Show reply stats is on
+      const stats = appearance.showReplyStats ? formatResultStats(message) : '';
       const resultText = typeof message.result === 'string' ? message.result.trim() : '';
 
       if (isError) {
@@ -852,7 +853,7 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
         <div className={cn("space-y-2", className)}>
           {showResultText && renderReplyCard(renderMarkdown(resultText), resultText)}
           {stats && (
-            <div className="px-1 text-xs text-muted-foreground">{stats}</div>
+            <div className="px-1 pb-2 text-xs leading-relaxed text-muted-foreground">{stats}</div>
           )}
         </div>
       );

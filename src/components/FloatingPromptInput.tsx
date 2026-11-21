@@ -293,15 +293,6 @@ const FloatingPromptInputInner = (
     }, 0);
   };
 
-  // DFO fork: Backspace at the very start turns the chip back into plain text
-  const unwrapCommandChip = () => {
-    if (!commandChip) return;
-    const restored = prompt ? `${commandChip} ${prompt}` : commandChip;
-    setCommandChip(null);
-    setPrompt(restored);
-    focusActiveTextarea(commandChip.length);
-  };
-
   const removeCommandChip = () => {
     setCommandChip(null);
     focusActiveTextarea(0);
@@ -801,7 +792,8 @@ const FloatingPromptInputInner = (
     const el = e.currentTarget;
     if (el.selectionStart !== 0 || el.selectionEnd !== 0) return false;
     e.preventDefault();
-    unwrapCommandChip();
+    // DFO fork: Backspace at the start deletes the whole chip (no longer turns it into text)
+    removeCommandChip();
     return true;
   };
 

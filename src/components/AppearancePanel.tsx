@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -336,6 +336,24 @@ export const AppearancePanel: React.FC = () => {
       ? savedThemes.find((t) => sameColors(t.colors, customColors))?.id
       : undefined;
 
+  // DFO fork: Custom colors accordion, collapsed by default, remembered in localStorage
+  const [colorsOpen, setColorsOpen] = useState(() => {
+    try {
+      return localStorage.getItem("opcode.customColorsOpen") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const toggleColors = () => {
+    const next = !colorsOpen;
+    setColorsOpen(next);
+    try {
+      localStorage.setItem("opcode.customColorsOpen", String(next));
+    } catch {
+      /* ignore */
+    }
+  };
+
   const fullWidth = appearance.chatMaxWidth === "full";
   const [suggestIndex, setSuggestIndex] = useState(0);
   const [suggestName, setSuggestName] = useState<string | null>(null);
@@ -519,14 +537,26 @@ export const AppearancePanel: React.FC = () => {
 
         {/* Color pickers */}
         {theme === "custom" && (
-          <div className="space-y-3 p-4 border rounded-lg bg-muted/20">
-            <div>
-              <h4 className="text-label">Custom colors</h4>
-              <p className="text-caption text-muted-foreground mt-0.5">
-                The ratio next to text colors is contrast against the surface they sit on
-              </p>
-            </div>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+          <div className="border rounded-lg bg-muted/20">
+            <button
+              type="button"
+              onClick={toggleColors}
+              aria-expanded={colorsOpen}
+              aria-controls="custom-colors-panel"
+              className="w-full flex items-center justify-between gap-3 p-4 text-left rounded-lg hover:bg-muted/40"
+            >
+              <span>
+                <span className="block text-label">Custom colors</span>
+                <span className="block text-caption text-muted-foreground mt-0.5">
+                  The ratio next to text colors is contrast against the surface they sit on
+                </span>
+              </span>
+              <ChevronDown
+                className={cn("h-5 w-5 shrink-0 transition-transform", colorsOpen && "rotate-180")}
+              />
+            </button>
+            {colorsOpen && (
+            <div id="custom-colors-panel" className="px-4 pb-4 grid grid-cols-1 min-[560px]:grid-cols-2 md:grid-cols-3 gap-4">
               {CUSTOM_COLOR_KEYS.map((key) => {
                 const base = key.endsWith("Foreground")
                   ? (key.slice(0, -"Foreground".length) as keyof CustomThemeColors)
@@ -544,10 +574,13 @@ export const AppearancePanel: React.FC = () => {
                 );
               })}
             </div>
+            )}
           </div>
         )}
       </Card>
 
+      {/* DFO fork: remaining cards flow in a responsive grid, one column when narrow */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
       {/* Typography */}
       <Card className="p-6 space-y-5">
         <h3 className="text-heading-4">Text</h3>
@@ -697,7 +730,21 @@ export const AppearancePanel: React.FC = () => {
           range={MESSAGE_GAP_RANGE}
           onChange={(v) => setAppearance({ messageGap: v })}
         />
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <Label htmlFor="show-reply-stats">Show reply stats (cost, time, turns)</Label>
+            <p className="text-caption text-muted-foreground mt-0.5">
+              The small line under Claude's replies
+            </p>
+          </div>
+          <Switch
+            id="show-reply-stats"
+            checked={appearance.showReplyStats}
+            onCheckedChange={(on) => setAppearance({ showReplyStats: on })}
+          />
+        </div>
       </Card>
+      </div>
 
       <div className="flex justify-end">
         <Button variant="outline" size="sm" onClick={() => resetToDefaults()}>

@@ -392,17 +392,18 @@ export const Settings: React.FC<SettingsProps> = ({
       ) : (
         <div className="flex-1 overflow-y-auto p-6">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-            <TabsList className="grid grid-cols-10 w-full mb-6 h-auto p-1">
-              <TabsTrigger value="general" className="py-2.5 px-3">General</TabsTrigger>
-              <TabsTrigger value="appearance" className="py-2.5 px-3">Appearance</TabsTrigger>
-              <TabsTrigger value="voice" className="py-2.5 px-3">Voice</TabsTrigger>
-              <TabsTrigger value="permissions" className="py-2.5 px-3">Permissions</TabsTrigger>
-              <TabsTrigger value="environment" className="py-2.5 px-3">Environment</TabsTrigger>
-              <TabsTrigger value="advanced" className="py-2.5 px-3">Advanced</TabsTrigger>
-              <TabsTrigger value="hooks" className="py-2.5 px-3">Hooks</TabsTrigger>
-              <TabsTrigger value="commands" className="py-2.5 px-3">Commands</TabsTrigger>
-              <TabsTrigger value="storage" className="py-2.5 px-3">Storage</TabsTrigger>
-              <TabsTrigger value="proxy" className="py-2.5 px-3">Proxy</TabsTrigger>
+            {/* DFO fork: wrap instead of a fixed 10-column grid so tabs never overlap when narrow */}
+            <TabsList className="flex flex-wrap justify-start w-full mb-6 h-auto p-1 gap-1">
+              <TabsTrigger value="general" className="py-2.5 px-3 flex-none">General</TabsTrigger>
+              <TabsTrigger value="appearance" className="py-2.5 px-3 flex-none">Appearance</TabsTrigger>
+              <TabsTrigger value="voice" className="py-2.5 px-3 flex-none">Voice</TabsTrigger>
+              <TabsTrigger value="permissions" className="py-2.5 px-3 flex-none">Permissions</TabsTrigger>
+              <TabsTrigger value="environment" className="py-2.5 px-3 flex-none">Environment</TabsTrigger>
+              <TabsTrigger value="advanced" className="py-2.5 px-3 flex-none">Advanced</TabsTrigger>
+              <TabsTrigger value="hooks" className="py-2.5 px-3 flex-none">Hooks</TabsTrigger>
+              <TabsTrigger value="commands" className="py-2.5 px-3 flex-none">Commands</TabsTrigger>
+              <TabsTrigger value="storage" className="py-2.5 px-3 flex-none">Storage</TabsTrigger>
+              <TabsTrigger value="proxy" className="py-2.5 px-3 flex-none">Proxy</TabsTrigger>
             </TabsList>
             
             {/* Voice (DFO fork) */}

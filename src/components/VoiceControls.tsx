@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -22,6 +22,13 @@ interface VoiceSettingsDetail {
   showInline?: boolean;
 }
 
+/** DFO fork: clickable benchmark marks under the speed slider. */
+const SPEED_MARKS = [0.75, 1, 1.25, 1.5, 1.75, 2];
+
+// DFO fork: one shared debounce timer. It used to be per component and was cleared on
+// unmount, so leaving the Settings tab within 300ms of a drag silently dropped the save.
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
 const clampSpeed = (mult: number) =>
   Math.min(VOICE_SPEED_RANGE.max, Math.max(VOICE_SPEED_RANGE.min, Math.round(mult * 20) / 20));
 
@@ -32,7 +39,6 @@ export function useVoiceSettings() {
   const [speed, setSpeedState] = useState(1);
   const [showInline, setShowInlineState] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -59,7 +65,6 @@ export function useVoiceSettings() {
     return () => {
       cancelled = true;
       window.removeEventListener(VOICE_SETTINGS_EVENT, onChanged);
-      if (timer.current) clearTimeout(timer.current);
     };
   }, []);
 
@@ -70,8 +75,8 @@ export function useVoiceSettings() {
     setSpeedState(mult);
     setStatus(null);
     broadcast({ speed: mult });
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
       api
         .setVoiceLengthScale(BASE_LENGTH_SCALE / mult)
         .then(() => setStatus("Saved. Applies to the next reply."))
@@ -156,6 +161,27 @@ export const VoiceControls: React.FC = () => {
           onChange={(e) => setSpeed(Number(e.target.value))}
           className="w-full accent-primary cursor-pointer"
         />
+        <div className="relative h-8" role="group" aria-label="Speed presets">
+          {SPEED_MARKS.map((m) => {
+            const pct = ((m - VOICE_SPEED_RANGE.min) / (VOICE_SPEED_RANGE.max - VOICE_SPEED_RANGE.min)) * 100;
+            const active = Math.abs(speed - m) < 0.001;
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setSpeed(m)}
+                aria-label={`Set speed to ${formatSpeed(m)}`}
+                aria-pressed={active}
+                // 16px approximates the native thumb so marks line up with the thumb centre
+                style={{ left: `calc(${pct}% + ${(0.5 - pct / 100) * 16}px)` }}
+                className={`absolute top-0 -translate-x-1/2 flex flex-col items-center gap-0.5 px-1 py-0.5 rounded hover:bg-accent/60 cursor-pointer ${active ? "text-primary font-medium" : "text-muted-foreground"}`}
+              >
+                <span className="h-1.5 w-px bg-current" />
+                <span className="text-[10px] leading-none tabular-nums">{formatSpeed(m)}</span>
+              </button>
+            );
+          })}
+        </div>
         <p className="text-caption text-muted-foreground">
           {status ?? "Applies to the next reply"}
         </p>

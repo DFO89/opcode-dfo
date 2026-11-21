@@ -23,6 +23,8 @@ export interface AppearanceSettings {
   assistantTextColor: string;
   /** Soft shadow (light themes) or glow (dark themes) around message boxes. */
   messageDepth: boolean;
+  /** DFO fork: show the cost, time and turns line under replies. Off by default. */
+  showReplyStats: boolean;
   /** Chat text size in px (16 = 100%). Scales only the chat messages, via --dfo-chat-zoom. */
   fontSize: number;
   /** Max width of the chat column in px, or 'full'. Exposed as --dfo-chat-max-width. */
@@ -118,6 +120,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   userTextColor: '',
   assistantTextColor: '',
   messageDepth: true,
+  showReplyStats: false,
   fontSize: FONT_SIZE_RANGE.default,
   chatMaxWidth: CHAT_WIDTH_RANGE.default,
   messageGap: MESSAGE_GAP_RANGE.default,
@@ -502,6 +505,7 @@ const sanitizeAppearance = (raw: unknown): AppearanceSettings => {
     userTextColor: optionalColor(a.userTextColor),
     assistantTextColor: optionalColor(a.assistantTextColor),
     messageDepth: a.messageDepth !== false,
+    showReplyStats: a.showReplyStats === true,
     fontSize: clampInt(a.fontSize, FONT_SIZE_RANGE),
     chatMaxWidth: a.chatMaxWidth === 'full' ? 'full' : clampInt(a.chatMaxWidth, CHAT_WIDTH_RANGE),
     messageGap: clampInt(a.messageGap, MESSAGE_GAP_RANGE),

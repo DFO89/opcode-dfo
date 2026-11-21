@@ -123,8 +123,8 @@ export const ConversationModeToggle: React.FC<ConversationModeToggleProps> = ({
       open={panelOpen}
       onOpenChange={setPanelOpen}
       side="top"
-      align="start"
-      className="w-64"
+      align="end"
+      className="w-64 max-w-[calc(100vw-1.5rem)]"
       trigger={
         <span className="inline-flex items-center gap-0.5">
           {showInline && (
