@@ -172,7 +172,11 @@ export const SlashCommandPicker: React.FC<SlashCommandPickerProps> = ({
           onClose();
           break;
           
+        case 'Tab':
         case 'Enter':
+          // DFO fork: Tab accepts the highlighted item, same as Enter.
+          // Shift+Tab, or Tab with nothing to accept, keeps normal focus behavior.
+          if (e.key === 'Tab' && (e.shiftKey || filteredCommands.length === 0)) break;
           e.preventDefault();
           if (filteredCommands.length > 0 && selectedIndex < filteredCommands.length) {
             const command = filteredCommands[selectedIndex];
@@ -559,7 +563,7 @@ export const SlashCommandPicker: React.FC<SlashCommandPickerProps> = ({
       {/* Footer */}
       <div className="border-t border-border p-2">
         <p className="text-xs text-muted-foreground text-center">
-          ↑↓ Navigate • Enter Select • Esc Close
+          ↑↓ Navigate • Tab or Enter Select • Esc Close
         </p>
       </div>
     </motion.div>
