@@ -75,6 +75,8 @@ export interface FloatingPromptInputRef {
   addImage: (imagePath: string) => void;
   /** DFO fork: add a "> quote" block plus an optional reply to the prompt (not sent) */
   addQuote: (quote: string, reply: string) => void;
+  /** DFO fork: put a cancelled prompt back in the box for editing (kept above anything already typed) */
+  restorePrompt: (text: string) => void;
 }
 
 /**
@@ -328,6 +330,18 @@ const FloatingPromptInputInner = (
             target?.setSelectionRange(newPrompt.length, newPrompt.length);
           }, 0);
 
+          return newPrompt;
+        });
+      },
+      restorePrompt: (text: string) => {
+        if (!text.trim()) return;
+        setPrompt(currentPrompt => {
+          const newPrompt = currentPrompt.trim() ? `${text}\n\n${currentPrompt}` : text;
+          setTimeout(() => {
+            const target = isExpanded ? expandedTextareaRef.current : textareaRef.current;
+            target?.focus();
+            target?.setSelectionRange(text.length, text.length);
+          }, 0);
           return newPrompt;
         });
       },

@@ -125,6 +125,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const unlistenRefs = useRef<UnlistenFn[]>([]);
   const hasActiveSessionRef = useRef(false);
   const floatingPromptRef = useRef<FloatingPromptInputRef>(null);
+  const lastSentPromptRef = useRef<string>('');
   const queuedPromptsRef = useRef<Array<{ id: string; prompt: string; model: "sonnet" | "opus" }>>([]);
   const isMountedRef = useRef(true);
   const hud = useHud(); // DFO fork: HUD theme labels
@@ -508,6 +509,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     }
 
     // If already loading, queue the prompt
+    if (!isLoading) lastSentPromptRef.current = prompt; // DFO fork: for restore on cancel
     if (isLoading) {
       const newPrompt = {
         id: `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
@@ -1052,6 +1054,14 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
 
   const handleCancelExecution = async () => {
     if (!claudeSessionId || !isLoading) return;
+
+    // DFO fork: cancelled prompt (plus anything queued behind it) goes back in
+    // the prompt box so it can be edited and resent
+    const restoreText = [lastSentPromptRef.current, ...queuedPromptsRef.current.map(q => q.prompt)]
+      .filter(t => t && t.trim())
+      .join('\n\n');
+    lastSentPromptRef.current = '';
+    if (restoreText) floatingPromptRef.current?.restorePrompt(restoreText);
     
     try {
       const sessionStartTime = messages.length > 0 ? messages[0].timestamp || Date.now() : Date.now();
