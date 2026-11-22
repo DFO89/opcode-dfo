@@ -73,6 +73,8 @@ interface FloatingPromptInputProps {
 
 export interface FloatingPromptInputRef {
   addImage: (imagePath: string) => void;
+  /** DFO fork: add a "> quote" block plus an optional reply to the prompt (not sent) */
+  addQuote: (quote: string, reply: string) => void;
 }
 
 /**
@@ -326,6 +328,32 @@ const FloatingPromptInputInner = (
             target?.setSelectionRange(newPrompt.length, newPrompt.length);
           }, 0);
 
+          return newPrompt;
+        });
+      },
+      addQuote: (quote: string, reply: string) => {
+        const block =
+          quote
+            .split(/\r?\n/)
+            .map(line => (line.trim() ? `> ${line}` : '>'))
+            .join('\n') +
+          '\n\n' +
+          (reply ? `${reply}\n\n` : '');
+        setPrompt(currentPrompt => {
+          const sep = !currentPrompt.trim()
+            ? ''
+            : currentPrompt.endsWith('\n\n')
+              ? ''
+              : currentPrompt.endsWith('\n')
+                ? '\n'
+                : '\n\n';
+          const base = currentPrompt.trim() ? currentPrompt : '';
+          const newPrompt = base + sep + block;
+          setTimeout(() => {
+            const target = isExpanded ? expandedTextareaRef.current : textareaRef.current;
+            target?.focus();
+            target?.setSelectionRange(newPrompt.length, newPrompt.length);
+          }, 0);
           return newPrompt;
         });
       }

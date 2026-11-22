@@ -21,6 +21,7 @@ import { ToolStepsGroup } from "./claude-code-session/ToolStepsGroup";
 import { buildChatRenderItems } from "./claude-code-session/messageGrouping";
 import { FloatingPromptInput, type FloatingPromptInputRef } from "./FloatingPromptInput";
 import { StatusBar } from "./StatusBar";
+import { QuoteReplyBubble } from "./QuoteReplyBubble";
 import { useHud } from "@/lib/hud";
 import { ConversationModeToggle } from "./ConversationModeToggle";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -1290,6 +1291,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const messagesList = (
     <div
       ref={parentRef}
+      data-dfo-chat-scroll
       className="flex-1 overflow-y-auto relative pb-20"
       style={{
         contain: 'strict',
@@ -1617,6 +1619,11 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
             "fixed bottom-0 left-0 right-0 transition-all duration-300 z-50",
             showTimeline && "sm:right-96"
           )}>
+            {/* DFO fork: select chat text -> speech bubble -> quote + reply into the prompt */}
+            <QuoteReplyBubble
+              containerRef={parentRef}
+              onSubmit={(quote, reply) => floatingPromptRef.current?.addQuote(quote, reply)}
+            />
             <FloatingPromptInput
               ref={floatingPromptRef}
               onSend={handleSendPrompt}
