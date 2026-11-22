@@ -36,6 +36,7 @@
       root.style.colorScheme = snap.tone;
       root.setAttribute('data-theme-tone', snap.tone);
     }
+    if (snap.hud === true) root.setAttribute('data-hud', 'on');
   } catch (e) {
     /* fall back to the stylesheet defaults */
   }

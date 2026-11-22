@@ -1,0 +1,245 @@
+/*
+ * DFO fork: HUD mode, a retro pixel video game theme (11.21.26).
+ *
+ * Look: SNES RPG dialogue boxes + Game Boy Color bevels. Genre-neutral: the
+ * active theme palette supplies the colors, so Blood Moon reads fantasy and
+ * Tokyo Night reads sci-fi.
+ *
+ * Everything is scoped under html[data-hud="on"] (set by ThemeContext from
+ * Settings > Appearance > HUD mode), so with HUD off this file does nothing.
+ *
+ * Rule: the pixel font goes on chrome only (tabs, menus, buttons, labels,
+ * headings, status bar). Chat text, the prompt box, and code keep their fonts.
+ */
+
+@font-face {
+  font-family: 'Pixelify Sans';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/src/assets/fonts/pixelify/PixelifySans.ttf') format('truetype-variations');
+}
+
+html[data-hud="on"] {
+  --hud-font: 'Pixelify Sans', ui-monospace, monospace;
+  --hud-ink: var(--color-foreground);
+  --hud-hi: color-mix(in srgb, var(--color-foreground) 55%, transparent);   /* bevel light edge */
+  --hud-lo: color-mix(in srgb, black 65%, transparent);                     /* bevel dark edge */
+  --hud-frame: color-mix(in srgb, var(--color-foreground) 80%, var(--color-primary));
+  --hud-shadow: 3px 3px 0 0 color-mix(in srgb, black 55%, transparent);
+  --hud-hp: color-mix(in srgb, var(--color-destructive) 85%, white);
+  --hud-en: var(--color-primary);
+  --hud-load: color-mix(in srgb, var(--color-primary) 40%, var(--color-foreground));
+  --hud-warn: #f0b429;
+}
+
+/* ---------- Square everything: no rounded corners in pixel land ---------- */
+html[data-hud="on"] *,
+html[data-hud="on"] *::before,
+html[data-hud="on"] *::after {
+  border-radius: 0 !important;
+}
+
+/* ---------- Pixel font on chrome only ---------- */
+html[data-hud="on"] :is(
+  button,
+  [role="tab"],
+  label,
+  h1, h2, h3, h4,
+  [data-hud="tab"],
+  [data-hud="menu"],
+  [data-hud="meter"],
+  [data-hud="class"],
+  [data-hud="gold"],
+  [data-hud="stall"],
+  [data-hud="steps"]
+):not(.prose *):not(.dfo-user-text *):not(.dfo-assistant-text *) {
+  font-family: var(--hud-font);
+  letter-spacing: 0.03em;
+}
+
+/* Chat text keeps the chat fonts even though its ancestors may not */
+html[data-hud="on"] .dfo-assistant-text {
+  font-family: var(--dfo-assistant-font, var(--font-sans));
+}
+html[data-hud="on"] .dfo-user-text {
+  font-family: var(--dfo-user-font, var(--font-sans));
+}
+
+/* ---------- Game Boy Color bevel on bordered buttons ---------- */
+html[data-hud="on"] button[class*="border"]:not([role="tab"]):not([data-hud="steps"]) {
+  border-width: 2px;
+  border-color: var(--hud-hi) var(--hud-lo) var(--hud-lo) var(--hud-hi);
+  box-shadow: var(--hud-shadow);
+  transition: transform 40ms steps(1), box-shadow 40ms steps(1);
+}
+html[data-hud="on"] button:not([disabled]):active {
+  transform: translate(2px, 2px);
+  box-shadow: none !important;
+}
+
+/* Inputs and selects get a sunken bevel (dark on top/left, like an inset screen) */
+html[data-hud="on"] :is(input:not([type="range"]):not([type="checkbox"]):not([type="color"]), select, textarea) {
+  border-width: 2px;
+  border-color: var(--hud-lo) var(--hud-hi) var(--hud-hi) var(--hud-lo);
+}
+
+/* ---------- Tabs as menu slots ---------- */
+html[data-hud="on"] [data-hud="tab"] {
+  border-width: 2px;
+  border-bottom-width: 0;
+  font-size: 0.8rem;
+}
+html[data-hud="on"] [data-hud="tab"][data-active="true"] {
+  border-color: var(--hud-frame);
+  background: color-mix(in srgb, var(--color-primary) 18%, var(--color-card));
+}
+html[data-hud="on"] [data-hud="tab"][data-active="true"] .truncate::before {
+  content: "\25B6\00a0"; /* ▶ */
+  color: var(--color-primary);
+  animation: hud-blink 1s steps(1) infinite;
+}
+
+/* Settings tab row (Radix tabs) */
+html[data-hud="on"] [role="tab"] {
+  border: 2px solid transparent;
+}
+html[data-hud="on"] [role="tab"][data-state="active"] {
+  border-color: var(--hud-frame);
+  box-shadow: var(--hud-shadow);
+}
+html[data-hud="on"] [role="tab"][data-state="active"]::before {
+  content: "\25B6\00a0";
+  color: var(--color-primary);
+  animation: hud-blink 1s steps(1) infinite;
+}
+
+/* ---------- Sidebar as the pause menu ---------- */
+html[data-hud="on"] [data-hud="menu"] {
+  border-right-width: 3px;
+  border-right-color: var(--hud-frame);
+}
+html[data-hud="on"] [data-hud="menu-item"] {
+  border: 2px solid transparent;
+}
+html[data-hud="on"] [data-hud="menu-item"]:hover,
+html[data-hud="on"] [data-hud="menu-item"][aria-current="page"] {
+  border-color: var(--hud-frame);
+}
+html[data-hud="on"] [data-hud="menu-item"][aria-current="page"]::before,
+html[data-hud="on"] [data-hud="menu-item"]:hover::before {
+  content: "\25B6";
+  color: var(--color-primary);
+  margin-right: -0.25rem;
+}
+html[data-hud="on"] [data-hud="menu-item"][aria-current="page"]::before {
+  animation: hud-blink 1s steps(1) infinite;
+}
+
+/* ---------- SNES RPG dialogue boxes for messages ---------- */
+html[data-hud="on"] .dfo-bubble {
+  position: relative;
+  border: 3px solid var(--hud-frame) !important;
+  outline: 2px solid color-mix(in srgb, black 60%, transparent);
+  outline-offset: -6px;
+  box-shadow: var(--hud-shadow) !important;
+  background-image: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--color-primary) 10%, transparent),
+    transparent 70%
+  );
+}
+/* Claude's finished replies get the blinking "press to continue" arrow */
+html[data-hud="on"] .group\/reply.dfo-bubble::after {
+  content: "\25BC"; /* ▼ */
+  position: absolute;
+  right: 12px;
+  bottom: 6px;
+  font-size: 10px;
+  color: var(--color-primary);
+  animation: hud-blink 1s steps(1) infinite;
+  pointer-events: none;
+}
+
+/* ---------- Quest log row (tool steps) ---------- */
+html[data-hud="on"] [data-hud="steps"] {
+  border: 2px solid var(--hud-frame);
+  box-shadow: var(--hud-shadow);
+  color: var(--color-primary);
+  text-transform: uppercase;
+  font-size: 0.75rem;
+}
+html[data-hud="on"] [data-hud="steps"]::before {
+  content: "\25B6";
+  font-size: 9px;
+}
+
+/* ---------- Connection lost box ---------- */
+html[data-hud="on"] [data-hud="stall"] {
+  border: 3px solid var(--hud-warn);
+  box-shadow: var(--hud-shadow);
+  padding: 8px 12px;
+  color: var(--hud-warn);
+  background: color-mix(in srgb, black 35%, var(--color-card));
+}
+html[data-hud="on"] [data-hud="stall"] > span {
+  animation: hud-blink 1.2s steps(1) infinite;
+}
+
+/* ---------- Status bar: HP / EN / LOAD meters ---------- */
+html[data-hud="on"] [data-hud="meter-label"] {
+  font-weight: 700;
+  font-size: 11px;
+  color: var(--hud-ink);
+}
+html[data-hud="on"] [data-hud="meter-value"],
+html[data-hud="on"] [data-hud="meter-sub"],
+html[data-hud="on"] [data-hud="gold"] {
+  font-family: var(--hud-font);
+  font-size: 11px;
+}
+html[data-hud="on"] [data-hud="meter-sub"] { opacity: 0.7; }
+html[data-hud="on"] [data-hud="gold"] { color: var(--hud-warn); }
+html[data-hud="on"] [data-hud="gold"]::before { content: "\25CF\00a0"; } /* ● coin */
+
+html[data-hud="on"] [data-hud="bar"] {
+  height: 12px !important;
+  background: color-mix(in srgb, black 45%, var(--color-card)) !important;
+  border: 2px solid;
+  border-color: var(--hud-lo) var(--hud-hi) var(--hud-hi) var(--hud-lo);
+  padding: 1px;
+}
+/* Segmented fill: 6px blocks with 2px gaps, like a classic life bar */
+html[data-hud="on"] [data-hud="bar-fill"] {
+  --hud-fill: var(--hud-load);
+  background: repeating-linear-gradient(
+    to right,
+    var(--hud-fill) 0 6px,
+    transparent 6px 8px
+  ) !important;
+  transition: width 300ms steps(8) !important;
+}
+html[data-hud="on"] [data-hud="meter"][data-kind="hp"] [data-hud="bar-fill"] { --hud-fill: var(--hud-hp); }
+html[data-hud="on"] [data-hud="meter"][data-kind="en"] [data-hud="bar-fill"] { --hud-fill: var(--hud-en); }
+html[data-hud="on"] [data-hud="meter"][data-kind="load"][data-low="true"] [data-hud="bar-fill"] { --hud-fill: var(--hud-warn); }
+
+/* Low HP / EN: the bar and its number blink */
+html[data-hud="on"] [data-hud="meter"]:is([data-kind="hp"], [data-kind="en"])[data-low="true"] :is([data-hud="bar-fill"], [data-hud="meter-value"]) {
+  animation: hud-blink 0.6s steps(1) infinite;
+}
+
+/* ---------- Chunky square scrollbars ---------- */
+html[data-hud="on"] ::-webkit-scrollbar { width: 12px; height: 12px; }
+html[data-hud="on"] ::-webkit-scrollbar-thumb {
+  background: var(--hud-frame);
+  border: 3px solid var(--color-background);
+}
+
+@keyframes hud-blink {
+  0%, 60% { opacity: 1; }
+  61%, 100% { opacity: 0.15; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-hud="on"] * { animation: none !important; }
+}

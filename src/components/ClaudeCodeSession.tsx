@@ -21,6 +21,7 @@ import { ToolStepsGroup } from "./claude-code-session/ToolStepsGroup";
 import { buildChatRenderItems } from "./claude-code-session/messageGrouping";
 import { FloatingPromptInput, type FloatingPromptInputRef } from "./FloatingPromptInput";
 import { StatusBar } from "./StatusBar";
+import { useHud } from "@/lib/hud";
 import { ConversationModeToggle } from "./ConversationModeToggle";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { TimelineNavigator } from "./TimelineNavigator";
@@ -125,6 +126,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const floatingPromptRef = useRef<FloatingPromptInputRef>(null);
   const queuedPromptsRef = useRef<Array<{ id: string; prompt: string; model: "sonnet" | "opus" }>>([]);
   const isMountedRef = useRef(true);
+  const hud = useHud(); // DFO fork: HUD theme labels
   const isListeningRef = useRef(false);
   const sessionStartTime = useRef<number>(Date.now());
   const isIMEComposingRef = useRef(false);
@@ -1353,8 +1355,12 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           <div className="flex flex-col items-center gap-2">
             <div className="rotating-symbol text-primary" />
             {stallSeconds >= 30 && (
-              <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                <span>No response for {stallSeconds}s. Claude may be retrying the connection.</span>
+              <div data-hud="stall" className="flex items-center gap-3 text-xs text-muted-foreground">
+                <span>
+                  {hud
+                    ? `CONNECTION LOST... RETRYING (${stallSeconds}s)`
+                    : `No response for ${stallSeconds}s. Claude may be retrying the connection.`}
+                </span>
                 <Button variant="outline" size="sm" onClick={handleCancelExecution}>
                   Stop
                 </Button>

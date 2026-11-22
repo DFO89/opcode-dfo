@@ -31,6 +31,8 @@ export interface AppearanceSettings {
   chatMaxWidth: ChatMaxWidth;
   /** Space between chat messages in px. Exposed as --dfo-message-gap. */
   messageGap: number;
+  /** DFO fork: retro pixel video game HUD over the whole app (data-hud on <html>). Chat text keeps its font. */
+  hudMode: boolean;
 }
 
 export interface CustomThemeColors {
@@ -124,6 +126,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   fontSize: FONT_SIZE_RANGE.default,
   chatMaxWidth: CHAT_WIDTH_RANGE.default,
   messageGap: MESSAGE_GAP_RANGE.default,
+  hudMode: false,
 };
 
 export interface ThemePreset {
@@ -509,6 +512,7 @@ const sanitizeAppearance = (raw: unknown): AppearanceSettings => {
     fontSize: clampInt(a.fontSize, FONT_SIZE_RANGE),
     chatMaxWidth: a.chatMaxWidth === 'full' ? 'full' : clampInt(a.chatMaxWidth, CHAT_WIDTH_RANGE),
     messageGap: clampInt(a.messageGap, MESSAGE_GAP_RANGE),
+    hudMode: a.hudMode === true,
   };
 };
 
@@ -519,6 +523,8 @@ const sanitizeAppearance = (raw: unknown): AppearanceSettings => {
 interface DocumentStyle {
   themeClass: string;
   tone: 'light' | 'dark';
+  /** DFO fork: HUD mode flag, mirrored to data-hud on <html>. */
+  hud: boolean;
   /** CSS custom properties set inline on <html>. null means remove. */
   vars: Record<string, string | null>;
 }
@@ -566,7 +572,7 @@ const computeDocumentStyle = (
     appearance.chatMaxWidth === 'full' ? '100%' : `${appearance.chatMaxWidth}px`;
   vars['--dfo-message-gap'] = `${appearance.messageGap}px`;
 
-  return { themeClass: `theme-${theme}`, tone: light ? 'light' : 'dark', vars };
+  return { themeClass: `theme-${theme}`, tone: light ? 'light' : 'dark', hud: appearance.hudMode, vars };
 };
 
 const applyDocumentStyle = (style: DocumentStyle): void => {
@@ -582,6 +588,8 @@ const applyDocumentStyle = (style: DocumentStyle): void => {
   });
   root.style.colorScheme = style.tone;
   root.dataset.themeTone = style.tone;
+  if (style.hud) root.dataset.hud = 'on';
+  else delete root.dataset.hud;
 };
 
 const writeBootSnapshot = (style: DocumentStyle): void => {
@@ -592,7 +600,7 @@ const writeBootSnapshot = (style: DocumentStyle): void => {
     });
     window.localStorage.setItem(
       BOOT_SNAPSHOT_KEY,
-      JSON.stringify({ themeClass: style.themeClass, tone: style.tone, vars }),
+      JSON.stringify({ themeClass: style.themeClass, tone: style.tone, hud: style.hud, vars }),
     );
   } catch {
     // best effort; the module level apply below still runs before React renders
@@ -812,6 +820,19 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     applyLive();
     scheduleCommit();
   }, [applyLive, scheduleCommit]);
+
+  // DFO fork: Ctrl+Shift+H toggles HUD mode from anywhere in the app.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && !e.altKey && (e.key === 'H' || e.key === 'h')) {
+        e.preventDefault();
+        appearanceRef.current = { ...appearanceRef.current, hudMode: !appearanceRef.current.hudMode };
+        commit();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [commit]);
 
   const resetToDefaults = useCallback(async () => {
     themeRef.current = DEFAULT_THEME;

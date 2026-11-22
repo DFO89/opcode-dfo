@@ -3,6 +3,7 @@ import { Cpu, Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TooltipSimple } from "@/components/ui/tooltip-modern";
 import type { ClaudeStreamMessage } from "./AgentExecution";
+import { useHud } from "@/lib/hud";
 
 /** Used only when the stream has never reported a context window. */
 const FALLBACK_CONTEXT_WINDOW = 200_000;
@@ -291,12 +292,16 @@ function effectiveUtilization(w: PlanWindow): number {
   return w.utilization;
 }
 
-const PlanMeter: React.FC<{ label: string; longLabel: string; window: PlanWindow; seenAt: number }> = ({
-  label,
-  longLabel,
-  window: w,
-  seenAt,
-}) => {
+const PlanMeter: React.FC<{
+  label: string;
+  longLabel: string;
+  window: PlanWindow;
+  seenAt: number;
+  /** DFO fork HUD: game label (HP, EN) and bar kind; the bar then shows what is left */
+  hudLabel?: string;
+  hudKind?: string;
+}> = ({ label, longLabel, window: w, seenAt, hudLabel, hudKind }) => {
+  const hud = useHud();
   const reset = w.resetsAt && w.resetsAt * 1000 > Date.now() ? w.resetsAt : null;
   const used = Math.min(100, Math.max(0, effectiveUtilization(w) * 100));
   const warn = used >= PLAN_WARN_PERCENT || (w.status && w.status !== "allowed");
@@ -307,6 +312,26 @@ const PlanMeter: React.FC<{ label: string; longLabel: string; window: PlanWindow
   ]
     .filter(Boolean)
     .join(". ");
+  if (hud && hudLabel) {
+    const left = 100 - used;
+    return (
+      <TooltipSimple content={tooltip} side="top">
+        <div
+          data-hud="meter"
+          data-kind={hudKind}
+          data-low={left < 100 - PLAN_WARN_PERCENT ? "true" : undefined}
+          className="flex items-center gap-1.5 cursor-default whitespace-nowrap"
+        >
+          <span data-hud="meter-label">{hudLabel}</span>
+          <div data-hud="bar" className="h-3 w-20 overflow-hidden shrink-0">
+            <div data-hud="bar-fill" className="h-full transition-all duration-300" style={{ width: `${left}%` }} />
+          </div>
+          <span data-hud="meter-value">{Math.round(left)}</span>
+          {reset && <span data-hud="meter-sub">{formatUntil(reset)}</span>}
+        </div>
+      </TooltipSimple>
+    );
+  }
   return (
     <TooltipSimple content={tooltip} side="top">
       <div className={cn("flex items-center gap-1.5 cursor-default whitespace-nowrap", warn && "text-amber-500")}>
@@ -365,6 +390,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   rightSlot,
   className,
 }) => {
+  const hud = useHud();
   const [barWidth, setBarWidth] = useState(readBarWidth);
   const barWidthRef = useRef(barWidth);
   barWidthRef.current = barWidth;
@@ -483,9 +509,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       )}
     >
       <TooltipSimple content={modelTooltip} side="top">
-        <div className="flex items-center gap-1 cursor-default">
-          <Cpu className="h-3 w-3" />
-          <span className="font-medium text-foreground/80">{displayModel}</span>
+        <div className="flex items-center gap-1 cursor-default" data-hud="class">
+          {hud ? <span data-hud="meter-label">CLASS</span> : <Cpu className="h-3 w-3" />}
+          <span className="font-medium text-foreground/80">{hud ? displayModel.toUpperCase() : displayModel}</span>
           {nextDiffers && (
             <span className="opacity-70">(next: {formatModelName(selectedModel)})</span>
           )}
@@ -493,13 +519,20 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </TooltipSimple>
 
       <TooltipSimple content={contextTooltip} side="top">
-        <div className={cn("flex items-center gap-1.5 cursor-default", warn && "text-amber-500")}>
-          <Gauge className="h-3.5 w-3.5" />
+        <div
+          className={cn("flex items-center gap-1.5 cursor-default", warn && "text-amber-500")}
+          data-hud="meter"
+          data-kind="load"
+          data-low={warn ? "true" : undefined}
+        >
+          {hud ? <span data-hud="meter-label">LOAD</span> : <Gauge className="h-3.5 w-3.5" />}
           <div
+            data-hud="bar"
             className="h-3 rounded-full bg-muted overflow-hidden shrink-0 max-w-[40vw]"
             style={{ width: barWidth }}
           >
             <div
+              data-hud="bar-fill"
               className={cn(
                 "h-full rounded-full transition-all duration-300",
                 warn ? "bg-amber-500" : "bg-primary/70"
@@ -527,15 +560,17 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
       {cost !== null && (
         <TooltipSimple content="Cost of the prompts sent in this window" side="top">
-          <span className="font-mono cursor-default">{formatCost(cost)}</span>
+          <span className="font-mono cursor-default" data-hud="gold">
+            {hud ? `G ${formatCost(cost).replace("$", "")}` : formatCost(cost)}
+          </span>
         </TooltipSimple>
       )}
 
       {planUsage?.fiveHour && (
-        <PlanMeter label="5h" longLabel="5-hour session limit" window={planUsage.fiveHour} seenAt={planUsage.seenAt} />
+        <PlanMeter label="5h" longLabel="5-hour session limit" window={planUsage.fiveHour} seenAt={planUsage.seenAt} hudLabel="HP" hudKind="hp" />
       )}
       {planUsage?.sevenDay && (
-        <PlanMeter label="Week" longLabel="Weekly limit" window={planUsage.sevenDay} seenAt={planUsage.seenAt} />
+        <PlanMeter label="Week" longLabel="Weekly limit" window={planUsage.sevenDay} seenAt={planUsage.seenAt} hudLabel="EN" hudKind="en" />
       )}
 
       {rightSlot && <div className="ml-auto flex items-center gap-1">{rightSlot}</div>}

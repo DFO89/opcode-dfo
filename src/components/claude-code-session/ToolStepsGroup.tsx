@@ -2,6 +2,7 @@ import React from "react";
 import { ChevronRight, Loader2, Wrench } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { usePersistentToggle } from "@/lib/expandedState";
+import { useHud } from "@/lib/hud";
 import { StreamMessage } from "../StreamMessage";
 import type { ClaudeStreamMessage } from "../AgentExecution";
 
@@ -37,6 +38,7 @@ export const ToolStepsGroup: React.FC<ToolStepsGroupProps> = ({
   className,
 }) => {
   const [isExpanded, toggle] = usePersistentToggle(groupKey);
+  const hud = useHud();
 
   const stepWord = stepCount === 1 ? "step" : "steps";
   const label =
@@ -47,6 +49,15 @@ export const ToolStepsGroup: React.FC<ToolStepsGroupProps> = ({
       : isActive
         ? `Working through ${stepCount} ${stepWord}`
         : `Worked through ${stepCount} ${stepWord}`;
+  // DFO fork: HUD mode labels the row like a quest log
+  const hudLabel =
+    stepCount === 0
+      ? isActive
+        ? "CHARGING..."
+        : "CHARGED"
+      : isActive
+        ? `QUEST: ${stepCount} ${stepCount === 1 ? "ACTION" : "ACTIONS"}`
+        : `QUEST CLEAR: ${stepCount} ${stepCount === 1 ? "ACTION" : "ACTIONS"}`;
 
   const shownNames = toolNames.slice(0, MAX_NAMES).join(", ");
   const extraNames = toolNames.length - MAX_NAMES;
@@ -58,6 +69,7 @@ export const ToolStepsGroup: React.FC<ToolStepsGroupProps> = ({
         type="button"
         onClick={toggle}
         aria-expanded={isExpanded}
+        data-hud="steps"
         className="inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
       >
         {isActive ? (
@@ -65,7 +77,7 @@ export const ToolStepsGroup: React.FC<ToolStepsGroupProps> = ({
         ) : (
           <Wrench className="h-3.5 w-3.5 shrink-0" />
         )}
-        <span className="shrink-0 font-medium">{label}</span>
+        <span className="shrink-0 font-medium">{hud ? hudLabel : label}</span>
         {namesSummary && <span className="truncate opacity-70">{namesSummary}</span>}
         <ChevronRight
           className={cn("h-3.5 w-3.5 shrink-0 transition-transform", isExpanded && "rotate-90")}

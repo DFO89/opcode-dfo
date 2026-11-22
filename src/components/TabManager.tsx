@@ -80,6 +80,8 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, isDr
         "min-w-[120px] max-w-[220px] px-3",
         isActive ? "h-7 -mb-px" : "h-[27px]"
       )}
+      data-hud="tab"
+      data-active={isActive ? "true" : undefined}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onClick={() => onClick(tab.id)}

@@ -582,6 +582,24 @@ export const AppearancePanel: React.FC = () => {
       {/* DFO fork: two independent columns so cards stack tight (no grid row gaps); one column when narrow */}
       <div className="flex flex-col xl:flex-row gap-6 items-start">
       <div className="flex flex-col gap-6 w-full xl:flex-1 min-w-0">
+      {/* DFO fork: HUD mode, the retro pixel video game theme */}
+      <Card className="p-6">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <Label htmlFor="hud-mode" className="text-heading-4">HUD mode</Label>
+            <p className="text-caption text-muted-foreground mt-0.5">
+              Retro pixel game look over the whole app: HP, EN and LOAD meters, menu cursors, dialogue boxes.
+              Chat text keeps your fonts. Uses your current theme colors. Ctrl+Shift+H toggles it anywhere
+            </p>
+          </div>
+          <Switch
+            id="hud-mode"
+            checked={appearance.hudMode}
+            onCheckedChange={(on) => setAppearance({ hudMode: on })}
+          />
+        </div>
+      </Card>
+
       {/* Typography */}
       <Card className="p-6 space-y-5">
         <h3 className="text-heading-4">Text</h3>

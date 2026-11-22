@@ -40,6 +40,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <nav
       aria-label="Sidebar"
+      data-hud="menu"
       className="w-[200px] flex-shrink-0 h-full bg-card border-r border-border flex flex-col gap-1 p-2 overflow-y-auto"
     >
       {items.map(({ label, icon: Icon, onClick, tab }) => {
@@ -50,6 +51,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onClick}
             aria-current={active ? 'page' : undefined}
+            data-hud="menu-item"
             className={cn(
               'w-full flex items-center gap-3 px-3 py-2 rounded-md text-sm text-left transition-colors',
               active
