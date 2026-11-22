@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Square } from "lucide-react";
+import { Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -119,6 +119,59 @@ export function useVoiceSettings() {
   return { speed, showInline, status, setSpeed, commitSpeed, setShowInline };
 }
 
+/** DFO fork: voice picker state, synced across the popover and the Voice tab. */
+const VOICE_PICK_EVENT = "voice-pick-changed";
+
+function useVoicePicker() {
+  const [voices, setVoices] = useState<{ id: string; label: string }[]>([]);
+  const [voice, setVoiceState] = useState<string>("");
+  const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    Promise.all([api.listVoices(), api.getVoice()])
+      .then(([list, current]) => {
+        if (cancelled) return;
+        setVoices(list);
+        setVoiceState(current);
+      })
+      .catch(() => {});
+    const onPick = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (typeof id === "string") setVoiceState(id);
+    };
+    window.addEventListener(VOICE_PICK_EVENT, onPick);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(VOICE_PICK_EVENT, onPick);
+    };
+  }, []);
+
+  const pick = useCallback(async (id: string) => {
+    setVoiceState(id);
+    window.dispatchEvent(new CustomEvent(VOICE_PICK_EVENT, { detail: id }));
+    try {
+      await api.setVoice(id);
+      const restarted = await api.restartVoicePlayback();
+      setNote(restarted ? "Restarting the current reply in this voice" : "Saved. Used for the next reply.");
+    } catch (e) {
+      setNote(`Could not save: ${getErrorMessage(e)}`);
+    }
+  }, []);
+
+  const preview = useCallback(async (id: string) => {
+    try {
+      await api.previewVoice(id);
+      setNote("Playing a sample");
+    } catch (e) {
+      setNote(`Could not play: ${getErrorMessage(e)}`);
+    }
+  }, []);
+
+  return { voices, voice, note, pick, preview };
+}
+
 /** Voice on/off state mirrored from the flag file, synced via the existing event. */
 function useVoiceOn() {
   const [isOn, setIsOn] = useState<boolean | null>(null);
@@ -156,6 +209,7 @@ function useVoiceOn() {
 export const VoiceControls: React.FC = () => {
   const { speed, showInline, status, setSpeed, commitSpeed, setShowInline } = useVoiceSettings();
   const { isOn, busy, toggle } = useVoiceOn();
+  const picker = useVoicePicker();
 
   return (
     <div className="space-y-4 w-full">
@@ -168,6 +222,39 @@ export const VoiceControls: React.FC = () => {
           onCheckedChange={toggle}
         />
       </div>
+
+      {picker.voices.length > 0 && (
+        <div className="space-y-2">
+          <Label htmlFor="voice-picker">Voice</Label>
+          <div className="flex gap-2">
+            <select
+              id="voice-picker"
+              value={picker.voice}
+              onChange={(e) => picker.pick(e.target.value)}
+              className="flex-1 min-w-0 h-9 rounded-md border border-input bg-background px-2 text-sm cursor-pointer"
+            >
+              {picker.voices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 gap-1.5 shrink-0"
+              disabled={!picker.voice}
+              onClick={() => picker.preview(picker.voice)}
+              title="Hear a short sample in this voice"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              Preview
+            </Button>
+          </div>
+          {picker.note && <p className="text-caption text-muted-foreground">{picker.note}</p>}
+        </div>
+      )}
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">

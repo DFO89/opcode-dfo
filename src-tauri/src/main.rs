@@ -291,6 +291,10 @@ fn main() {
             commands::conversation_mode::set_conversation_mode,
             commands::conversation_mode::stop_voice_playback,
             commands::conversation_mode::restart_voice_playback,
+            commands::conversation_mode::list_voices,
+            commands::conversation_mode::get_voice,
+            commands::conversation_mode::set_voice,
+            commands::conversation_mode::preview_voice,
             commands::conversation_mode::get_voice_length_scale,
             commands::conversation_mode::set_voice_length_scale,
             // DFO: chat titles and chat deletion

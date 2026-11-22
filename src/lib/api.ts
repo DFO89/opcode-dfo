@@ -1088,6 +1088,26 @@ export const api = {
     return apiCall<boolean>("restart_voice_playback");
   },
 
+  /** Piper voices fully downloaded in C:\piper-voices (DFO fork). */
+  async listVoices(): Promise<{ id: string; label: string }[]> {
+    return apiCall<{ id: string; label: string }[]>("list_voices");
+  },
+
+  /** Saved voice id (Alan when none is saved). */
+  async getVoice(): Promise<string> {
+    return apiCall<string>("get_voice");
+  },
+
+  /** Saves the voice the TTS Stop hook uses. */
+  async setVoice(voice: string): Promise<string> {
+    return apiCall<string>("set_voice", { voice });
+  },
+
+  /** Speaks a short sample in a voice at the saved speed. */
+  async previewVoice(voice: string): Promise<void> {
+    return apiCall<void>("preview_voice", { voice });
+  },
+
   /**
    * Cancels the currently running Claude Code execution
    * @param sessionId - Optional session ID to cancel a specific session
