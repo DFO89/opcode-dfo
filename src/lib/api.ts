@@ -1103,6 +1103,11 @@ export const api = {
     return apiCall<string>("set_voice", { voice });
   },
 
+  /** Saves a pasted image to %TEMP%\opcode-pastes and returns its path (DFO fork). */
+  async savePastedImage(data: string, mime: string): Promise<string> {
+    return apiCall<string>("save_pasted_image", { data, mime });
+  },
+
   /** Speaks a short sample in a voice at the saved speed. */
   async previewVoice(voice: string): Promise<void> {
     return apiCall<void>("preview_voice", { voice });

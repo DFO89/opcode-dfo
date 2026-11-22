@@ -13,6 +13,7 @@ import {
   Cpu,
   Rocket,
   X,
+  Paperclip,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -343,6 +344,10 @@ const FloatingPromptInputInner = (
     return ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp'].includes(ext || '');
   };
 
+  // DFO fork: Windows paths (C:\..., \\server\...) are absolute too, not only /...
+  const isAbsolutePath = (path: string): boolean =>
+    path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
+
   // Extract image paths from prompt text
   const extractImagePaths = (text: string): string[] => {
     console.log('[extractImagePaths] Input text length:', text.length);
@@ -366,7 +371,7 @@ const FloatingPromptInputInner = (
       // For data URLs, use as-is; for file paths, convert to absolute
       const fullPath = path.startsWith('data:') 
         ? path 
-        : (path.startsWith('/') ? path : (projectPath ? `${projectPath}/${path}` : path));
+        : (isAbsolutePath(path) ? path : (projectPath ? `${projectPath}/${path}` : path));
       
       if (isImageFile(fullPath)) {
         pathsSet.add(fullPath);
@@ -388,7 +393,7 @@ const FloatingPromptInputInner = (
       console.log('[extractImagePaths] Processing unquoted path:', path);
       
       // Convert relative path to absolute if needed
-      const fullPath = path.startsWith('/') ? path : (projectPath ? `${projectPath}/${path}` : path);
+      const fullPath = isAbsolutePath(path) ? path : (projectPath ? `${projectPath}/${path}` : path);
       
       if (isImageFile(fullPath)) {
         pathsSet.add(fullPath);
@@ -861,45 +866,71 @@ const FloatingPromptInputInner = (
     }
   };
 
+  // DFO fork: add @path mentions for files (paperclip, pasted screenshots), skipping ones already in the prompt
+  const attachPaths = (paths: string[]) => {
+    if (paths.length === 0) return;
+    setPrompt(currentPrompt => {
+      const existing = currentPrompt;
+      let next = currentPrompt;
+      for (const p of paths) {
+        const mention = p.includes(' ') ? `@"${p}"` : `@${p}`;
+        if (existing.includes(mention)) continue;
+        next = next + (next.endsWith(' ') || next === '' ? '' : ' ') + mention + ' ';
+      }
+      setTimeout(() => {
+        const target = isExpanded ? expandedTextareaRef.current : textareaRef.current;
+        target?.focus();
+        target?.setSelectionRange(next.length, next.length);
+      }, 0);
+      return next;
+    });
+  };
+
+  // DFO fork: paperclip opens the file picker. Images by default, any file allowed.
+  const handleAttachClick = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const picked = await open({
+        multiple: true,
+        title: 'Attach files',
+        filters: [
+          { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] },
+          { name: 'All files', extensions: ['*'] },
+        ],
+      });
+      if (!picked) return;
+      attachPaths(Array.isArray(picked) ? picked : [picked]);
+    } catch (error) {
+      console.error('Failed to attach files:', error);
+    }
+  };
+
+  // DFO fork: a pasted screenshot is saved to a temp file and attached by path.
+  // Upstream pasted the image as a multi-megabyte data URL into the prompt text,
+  // which Claude Code cannot open as an image.
   const handlePaste = async (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
 
-    for (const item of items) {
-      if (item.type.startsWith('image/')) {
-        e.preventDefault();
-        
-        // Get the image blob
-        const blob = item.getAsFile();
-        if (!blob) continue;
+    const images = Array.from(items).filter(item => item.type.startsWith('image/'));
+    if (images.length === 0) return; // plain text paste: let the textarea handle it
+    e.preventDefault();
 
-        try {
-          // Convert blob to base64
+    for (const item of images) {
+      const blob = item.getAsFile();
+      if (!blob) continue;
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
-          reader.onload = () => {
-            const base64Data = reader.result as string;
-            
-            // Add the base64 data URL directly to the prompt
-            setPrompt(currentPrompt => {
-              // Use the data URL directly as the image reference
-              const mention = `@"${base64Data}"`;
-              const newPrompt = currentPrompt + (currentPrompt.endsWith(' ') || currentPrompt === '' ? '' : ' ') + mention + ' ';
-              
-              // Focus the textarea and move cursor to end
-              setTimeout(() => {
-                const target = isExpanded ? expandedTextareaRef.current : textareaRef.current;
-                target?.focus();
-                target?.setSelectionRange(newPrompt.length, newPrompt.length);
-              }, 0);
-
-              return newPrompt;
-            });
-          };
-          
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = () => reject(reader.error);
           reader.readAsDataURL(blob);
-        } catch (error) {
-          console.error('Failed to paste image:', error);
-        }
+        });
+        const path = await api.savePastedImage(dataUrl, item.type);
+        attachPaths([path]);
+      } catch (error) {
+        console.error('Failed to paste image:', error);
       }
     }
   };
@@ -1244,6 +1275,19 @@ const FloatingPromptInputInner = (
             <div className="flex items-end gap-2">
               {/* Model & Thinking Mode Selectors - Left side, fixed at bottom */}
               <div className="flex items-center gap-1 shrink-0 mb-1">
+                {/* DFO fork: attach files / images */}
+                <TooltipSimple content="Attach images or files (or paste a screenshot with Ctrl+V)" side="top">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={disabled}
+                    onClick={handleAttachClick}
+                    aria-label="Attach files"
+                    className="h-9 w-9 p-0 hover:bg-accent/50"
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </Button>
+                </TooltipSimple>
                 <Popover
                   trigger={
                     <Tooltip>
