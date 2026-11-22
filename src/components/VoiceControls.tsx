@@ -10,7 +10,8 @@ import { getErrorMessage, isTauriRuntime } from "@/lib/apiAdapter";
 
 /** Voice speed is shown as a multiplier. 1x is the original Piper length_scale of 0.4. */
 export const BASE_LENGTH_SCALE = 0.4;
-export const VOICE_SPEED_RANGE = { min: 0.75, max: 2 };
+// 1x is already ~2.5x Piper's natural pace (length_scale 1.0); 0.5x = 0.8, about 1.25x natural.
+export const VOICE_SPEED_RANGE = { min: 0.5, max: 2 };
 
 /** Window events that keep every mounted voice control in sync. */
 export const VOICE_MODE_EVENT = "conversation-mode-changed";
@@ -23,7 +24,7 @@ interface VoiceSettingsDetail {
 }
 
 /** DFO fork: clickable benchmark marks under the speed slider. */
-const SPEED_MARKS = [0.75, 1, 1.25, 1.5, 1.75, 2];
+const SPEED_MARKS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 // DFO fork: one shared debounce timer. It used to be per component and was cleared on
 // unmount, so leaving the Settings tab within 300ms of a drag silently dropped the save.
