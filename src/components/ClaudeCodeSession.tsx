@@ -295,12 +295,24 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
 
   // Auto-scroll to bottom when new rows arrive (DFO: instant, and keyed to
   // the grouped row count, so it doesn't slide around while a reply streams)
+  // DFO fork: only follow new output if you're already at the bottom.
+  // Scrolled up to read? New replies leave you where you are.
+  const stickToBottomRef = useRef(true);
   useEffect(() => {
-    if (renderItems.length > 0) {
+    const el = parentRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  });
+  useEffect(() => {
+    if (renderItems.length > 0 && stickToBottomRef.current) {
       // Use a more precise scrolling method to ensure content is fully visible
       setTimeout(() => {
         const scrollElement = parentRef.current;
-        if (scrollElement) {
+        if (scrollElement && stickToBottomRef.current) {
           // First, scroll using virtualizer to get close to the bottom
           rowVirtualizer.scrollToIndex(renderItems.length - 1, { align: 'end', behavior: 'auto' });
 

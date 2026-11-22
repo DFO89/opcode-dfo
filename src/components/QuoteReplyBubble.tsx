@@ -42,6 +42,7 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
   // Show the bubble when a mouse selection ends inside the chat
   useEffect(() => {
     const onMouseUp = (e: MouseEvent) => {
+      if (e.button !== 0) return; // right-click keeps the native Copy menu
       if (bubbleRef.current?.contains(e.target as Node)) return;
       // Let the browser finish updating the selection first
       setTimeout(() => {
@@ -71,14 +72,25 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
   useEffect(() => {
     if (!bubble) return;
     const onDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
       if (!bubbleRef.current?.contains(e.target as Node)) close();
     };
+    // Don't steal focus (that broke Ctrl+C). Ctrl+C copies the selection as
+    // normal; typing any plain character jumps into the reply box; Esc closes.
+    const onKey = (e: KeyboardEvent) => {
+      if (document.activeElement === inputRef.current) return;
+      if (e.key === "Escape") { close(); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.length === 1) inputRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKey, true);
     const container = containerRef.current;
     document.addEventListener("mousedown", onDown);
     container?.addEventListener("scroll", close, { passive: true });
     window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey, true);
       container?.removeEventListener("scroll", close);
       window.removeEventListener("resize", close);
     };
@@ -154,7 +166,6 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
       </div>
       <input
         ref={inputRef}
-        autoFocus
         value={reply}
         onChange={(e) => setReply(e.target.value)}
         onKeyDown={(e) => {
@@ -166,7 +177,7 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
             close();
           }
         }}
-        placeholder="Reply to this... (Enter adds it to your prompt)"
+        placeholder="Type to reply... (Ctrl+C still copies)"
         className="mt-2 w-full h-8 rounded-md border border-input bg-background px-2 text-sm outline-none focus:border-primary"
         style={{ fontFamily: "var(--dfo-prompt-font, inherit)", color: "var(--dfo-prompt-text, inherit)" }}
       />

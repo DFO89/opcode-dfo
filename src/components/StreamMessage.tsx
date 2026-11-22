@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
+import { CodeBlock } from "./CodeBlock";
 import { getClaudeSyntaxTheme } from "@/lib/claudeSyntaxTheme";
 import { useTheme } from "@/hooks";
 import type { ClaudeStreamMessage } from "./AgentExecution";
@@ -211,6 +212,10 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
+          // DFO fork: every fenced block gets a Copy button
+          pre({ node, ...props }: any) {
+            return <CodeBlock {...props} />;
+          },
           code({ node, inline, className, children, ...props }: any) {
             const match = /language-(\w+)/.exec(className || '');
             return !inline && match ? (
