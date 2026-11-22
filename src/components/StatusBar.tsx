@@ -251,19 +251,33 @@ function storePlanUsage(usage: PlanUsage) {
 }
 
 /**
- * Within one window usage only climbs, so a reading is newer if its window
- * resets later, or resets at the same time with equal or higher use.
+ * The newer of two readings of the SAME window. Within one window usage only
+ * climbs, so newer = resets later, or same reset with equal or higher use.
+ * A missing side never wins over a present one.
  */
-function isNewerPlan(a: Omit<PlanUsage, "seenAt">, b: Omit<PlanUsage, "seenAt">): boolean {
-  const wa = a.fiveHour ?? a.sevenDay;
-  const wb = b.fiveHour ?? b.sevenDay;
-  if (!wa || !wb) return true;
-  const ra = wa.resetsAt ?? 0;
-  const rb = wb.resetsAt ?? 0;
-  if (ra !== rb) return ra > rb;
-  const sa = a.sevenDay?.utilization ?? 0;
-  const sb = b.sevenDay?.utilization ?? 0;
-  return wa.utilization >= wb.utilization && sa >= sb;
+function newerWindow(a: PlanWindow | null, b: PlanWindow | null): PlanWindow | null {
+  if (!a) return b;
+  if (!b) return a;
+  const ra = a.resetsAt ?? 0;
+  const rb = b.resetsAt ?? 0;
+  if (ra !== rb) return ra > rb ? a : b;
+  return a.utilization >= b.utilization ? a : b;
+}
+
+/**
+ * DFO fork fix (11.21.26): merge window by window. A reading that leaves out a
+ * window (seen right after the 5-hour window resets) keeps the cached one, and
+ * the 5-hour and weekly windows are never compared against each other. The old
+ * single comparison mixed them up and could hide the 5h meter for good.
+ */
+function mergePlan(
+  incoming: Omit<PlanUsage, "seenAt">,
+  cached: PlanUsage | null
+): Omit<PlanUsage, "seenAt"> {
+  return {
+    fiveHour: newerWindow(incoming.fiveHour, cached?.fiveHour ?? null),
+    sevenDay: newerWindow(incoming.sevenDay, cached?.sevenDay ?? null),
+  };
 }
 
 /** "3:30 PM" today, "Tue 9:00 AM" within a week, else a date. */
@@ -434,10 +448,12 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   useEffect(() => {
     if (!sessionPlan || !sessionPlanJson || lastStoredPlanRef.current === sessionPlanJson) return;
     lastStoredPlanRef.current = sessionPlanJson;
-    // A remounted bar can replay an old reading; never let it overwrite a newer one.
+    // Merge per window, so a replayed old reading or a partial one never
+    // overwrites or hides newer data.
     const cached = readPlanUsage();
-    if (cached && !isNewerPlan(sessionPlan, cached)) return;
-    const usage: PlanUsage = { ...sessionPlan, seenAt: Date.now() };
+    const merged = mergePlan(sessionPlan, cached);
+    if (cached && JSON.stringify(merged) === JSON.stringify({ fiveHour: cached.fiveHour, sevenDay: cached.sevenDay })) return;
+    const usage: PlanUsage = { ...merged, seenAt: Date.now() };
     setPlanUsage(usage);
     storePlanUsage(usage);
   }, [sessionPlanJson]); // eslint-disable-line react-hooks/exhaustive-deps
