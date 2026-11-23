@@ -10,17 +10,31 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
-/// Global state to track current Claude process
+/// Running Claude processes, one entry per run, keyed by the run tag the chat
+/// sent (or "pid-<pid>" when none was sent).
+/// DFO fork: this used to be a single slot, and starting a run in one chat
+/// killed the run still going in another chat.
 pub struct ClaudeProcessState {
-    pub current_process: Arc<Mutex<Option<Child>>>,
+    pub processes: Arc<Mutex<std::collections::HashMap<String, Child>>>,
 }
 
 impl Default for ClaudeProcessState {
     fn default() -> Self {
         Self {
-            current_process: Arc::new(Mutex::new(None)),
+            processes: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
+}
+
+/// DFO fork: a run tag names one prompt's run so its chat can listen on its
+/// own event channels (`claude-output:run:<tag>` etc.) from the first line,
+/// instead of the shared generic channels that every chat hears.
+fn sanitize_run_tag(tag: Option<String>) -> Option<String> {
+    tag.filter(|t| {
+        !t.is_empty()
+            && t.len() <= 80
+            && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 /// Represents a project in the ~/.claude/projects directory
@@ -1235,6 +1249,7 @@ pub async fn execute_claude_code(
     project_path: String,
     prompt: String,
     model: String,
+    run_tag: Option<String>,
 ) -> Result<(), String> {
     log::info!(
         "Starting new Claude Code session in: {} with model: {}",
@@ -1256,7 +1271,7 @@ pub async fn execute_claude_code(
     ];
 
     let cmd = create_system_command(&claude_path, args, &project_path);
-    spawn_claude_process(app, cmd, prompt, model, project_path).await
+    spawn_claude_process(app, cmd, prompt, model, project_path, run_tag).await
 }
 
 /// Continue an existing Claude Code conversation with streaming output
@@ -1266,6 +1281,7 @@ pub async fn continue_claude_code(
     project_path: String,
     prompt: String,
     model: String,
+    run_tag: Option<String>,
 ) -> Result<(), String> {
     log::info!(
         "Continuing Claude Code conversation in: {} with model: {}",
@@ -1288,7 +1304,7 @@ pub async fn continue_claude_code(
     ];
 
     let cmd = create_system_command(&claude_path, args, &project_path);
-    spawn_claude_process(app, cmd, prompt, model, project_path).await
+    spawn_claude_process(app, cmd, prompt, model, project_path, run_tag).await
 }
 
 /// Resume an existing Claude Code session by ID with streaming output
@@ -1299,6 +1315,7 @@ pub async fn resume_claude_code(
     session_id: String,
     prompt: String,
     model: String,
+    run_tag: Option<String>,
 ) -> Result<(), String> {
     log::info!(
         "Resuming Claude Code session: {} in: {} with model: {}",
@@ -1323,7 +1340,7 @@ pub async fn resume_claude_code(
     ];
 
     let cmd = create_system_command(&claude_path, args, &project_path);
-    spawn_claude_process(app, cmd, prompt, model, project_path).await
+    spawn_claude_process(app, cmd, prompt, model, project_path, run_tag).await
 }
 
 /// Cancel the currently running Claude Code execution
@@ -1331,7 +1348,9 @@ pub async fn resume_claude_code(
 pub async fn cancel_claude_execution(
     app: AppHandle,
     session_id: Option<String>,
+    run_tag: Option<String>,
 ) -> Result<(), String> {
+    let run_tag = sanitize_run_tag(run_tag);
     log::info!(
         "Cancelling Claude Code execution for session: {:?}",
         session_id
@@ -1375,12 +1394,24 @@ pub async fn cancel_claude_execution(
         }
     }
 
-    // Method 2: Try the legacy approach via ClaudeProcessState
+    // Method 2: kill this chat's own run from ClaudeProcessState. DFO fork:
+    // pick the run by its tag; with no tag, only act when exactly one run is
+    // going, so a cancel can never hit another chat's run.
     if !killed {
         let claude_state = app.state::<ClaudeProcessState>();
-        let mut current_process = claude_state.current_process.lock().await;
+        let target = {
+            let mut map = claude_state.processes.lock().await;
+            match &run_tag {
+                Some(tag) => map.remove(tag),
+                None if map.len() == 1 => {
+                    let key = map.keys().next().cloned();
+                    key.and_then(|k| map.remove(&k))
+                }
+                None => None,
+            }
+        };
 
-        if let Some(mut child) = current_process.take() {
+        if let Some(mut child) = target {
             // Try to get the PID before killing
             let pid = child.id();
             log::info!(
@@ -1440,6 +1471,9 @@ pub async fn cancel_claude_execution(
     }
 
     // Always emit cancellation events for UI consistency
+    if let Some(tag) = &run_tag {
+        let _ = app.emit(&format!("claude-complete:run:{}", tag), false);
+    }
     if let Some(sid) = session_id {
         let _ = app.emit(&format!("claude-cancelled:{}", sid), true);
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -1506,11 +1540,13 @@ async fn spawn_claude_process(
     prompt: String,
     model: String,
     project_path: String,
+    run_tag: Option<String>,
 ) -> Result<(), String> {
     use std::sync::Mutex;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     validate_project_dir(&project_path)?;
+    let run_tag = sanitize_run_tag(run_tag);
 
     // Spawn the process
     let mut child = cmd
@@ -1533,16 +1569,16 @@ async fn spawn_claude_process(
     let session_id_holder: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let run_id_holder: Arc<Mutex<Option<i64>>> = Arc::new(Mutex::new(None));
 
-    // Store the child process in the global state (for backward compatibility)
+    // Store the child under this run's key. DFO fork: other chats' runs are
+    // left alone (upstream killed any run already going here).
+    let run_key = run_tag.clone().unwrap_or_else(|| format!("pid-{}", pid));
     let claude_state = app.state::<ClaudeProcessState>();
     {
-        let mut current_process = claude_state.current_process.lock().await;
-        // If there's already a process running, kill it first
-        if let Some(mut existing_child) = current_process.take() {
-            log::warn!("Killing existing Claude process before starting new one");
-            let _ = existing_child.kill().await;
+        let mut map = claude_state.processes.lock().await;
+        if let Some(mut stale) = map.insert(run_key.clone(), child) {
+            // Same key reused: only possible for a repeated tag, never another chat
+            let _ = stale.kill().await;
         }
-        *current_process = Some(child);
     }
 
     // Spawn tasks to read stdout and stderr
@@ -1554,6 +1590,7 @@ async fn spawn_claude_process(
     let project_path_clone = project_path.clone();
     let prompt_clone = prompt.clone();
     let model_clone = model.clone();
+    let run_tag_out = run_tag.clone();
     let stdout_task = tokio::spawn(async move {
         let mut lines = stdout_reader.lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -1595,6 +1632,10 @@ async fn spawn_claude_process(
                 let _ = registry_clone.append_live_output(run_id, &line);
             }
 
+            // This run's own channel (DFO fork), from the very first line
+            if let Some(ref tag) = run_tag_out {
+                let _ = app_handle.emit(&format!("claude-output:run:{}", tag), &line);
+            }
             // Emit the line to the frontend with session isolation if we have session ID
             if let Some(ref session_id) = *session_id_holder_clone.lock().unwrap() {
                 let _ = app_handle.emit(&format!("claude-output:{}", session_id), &line);
@@ -1606,10 +1647,14 @@ async fn spawn_claude_process(
 
     let app_handle_stderr = app.clone();
     let session_id_holder_clone2 = session_id_holder.clone();
+    let run_tag_err = run_tag.clone();
     let stderr_task = tokio::spawn(async move {
         let mut lines = stderr_reader.lines();
         while let Ok(Some(line)) = lines.next_line().await {
             log::error!("Claude stderr: {}", line);
+            if let Some(ref tag) = run_tag_err {
+                let _ = app_handle_stderr.emit(&format!("claude-error:run:{}", tag), &line);
+            }
             // Emit error lines to the frontend with session isolation if we have session ID
             if let Some(ref session_id) = *session_id_holder_clone2.lock().unwrap() {
                 let _ = app_handle_stderr.emit(&format!("claude-error:{}", session_id), &line);
@@ -1621,22 +1666,28 @@ async fn spawn_claude_process(
 
     // Wait for the process to complete
     let app_handle_wait = app.clone();
-    let claude_state_wait = claude_state.current_process.clone();
+    let claude_state_wait = claude_state.processes.clone();
     let session_id_holder_clone3 = session_id_holder.clone();
     let run_id_holder_clone2 = run_id_holder.clone();
     let registry_clone2 = registry.0.clone();
+    let run_tag_wait = run_tag.clone();
     tokio::spawn(async move {
         let _ = stdout_task.await;
         let _ = stderr_task.await;
 
-        // Get the child from the state to wait on it
-        let mut current_process = claude_state_wait.lock().await;
-        if let Some(mut child) = current_process.take() {
+        // Take this run's own child (DFO fork: upstream took whatever process
+        // sat in the single slot, which could be another chat's)
+        let own_child = claude_state_wait.lock().await.remove(&run_key);
+        if let Some(mut child) = own_child {
             match child.wait().await {
                 Ok(status) => {
                     log::info!("Claude process exited with status: {}", status);
                     // Add a small delay to ensure all messages are processed
                     tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                    if let Some(ref tag) = run_tag_wait {
+                        let _ = app_handle_wait
+                            .emit(&format!("claude-complete:run:{}", tag), status.success());
+                    }
                     if let Some(ref session_id) = *session_id_holder_clone3.lock().unwrap() {
                         let _ = app_handle_wait
                             .emit(&format!("claude-complete:{}", session_id), status.success());
@@ -1648,6 +1699,9 @@ async fn spawn_claude_process(
                     log::error!("Failed to wait for Claude process: {}", e);
                     // Add a small delay to ensure all messages are processed
                     tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                    if let Some(ref tag) = run_tag_wait {
+                        let _ = app_handle_wait.emit(&format!("claude-complete:run:{}", tag), false);
+                    }
                     if let Some(ref session_id) = *session_id_holder_clone3.lock().unwrap() {
                         let _ =
                             app_handle_wait.emit(&format!("claude-complete:{}", session_id), false);
@@ -1662,9 +1716,6 @@ async fn spawn_claude_process(
         if let Some(run_id) = *run_id_holder_clone2.lock().unwrap() {
             let _ = registry_clone2.unregister_process(run_id);
         }
-
-        // Clear the process from state
-        *current_process = None;
     });
 
     Ok(())

@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover } from "@/components/ui/popover";
 import { api, type Session } from "@/lib/api";
-import { getErrorMessage } from "@/lib/apiAdapter";
+import { getErrorMessage, isTauriRuntime } from "@/lib/apiAdapter";
 import { cn } from "@/lib/utils";
 import { listen, type UnlistenFn } from "@/lib/tauriEvents";
 import { StreamMessage } from "./StreamMessage";
@@ -126,6 +126,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const hasActiveSessionRef = useRef(false);
   const floatingPromptRef = useRef<FloatingPromptInputRef>(null);
   const lastSentPromptRef = useRef<string>('');
+  // DFO fork: tag of the run this chat started, so it only hears its own run
+  const runTagRef = useRef<string | null>(null);
   const queuedPromptsRef = useRef<Array<{ id: string; prompt: string; model: "sonnet" | "opus" }>>([]);
   const isMountedRef = useRef(true);
   const hud = useHud(); // DFO fork: HUD theme labels
@@ -540,94 +542,57 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         isListeningRef.current = true;
         
         // --------------------------------------------------------------------
-        // 1️⃣  Event Listener Setup Strategy
+        // 1️⃣  Event Listener Setup (DFO fork)
         // --------------------------------------------------------------------
-        // Claude Code may emit a *new* session_id even when we pass --resume. If
-        // we listen only on the old session-scoped channel we will miss the
-        // stream until the user navigates away & back. To avoid this we:
-        //   • Always start with GENERIC listeners (no suffix) so we catch the
-        //     very first "system:init" message regardless of the session id.
-        //   • Once that init message provides the *actual* session_id, we
-        //     dynamically switch to session-scoped listeners and stop the
-        //     generic ones to prevent duplicate handling.
+        // Every prompt gets its own run tag. The desktop backend sends this
+        // run's output, errors and completion on `claude-*:run:<tag>` from the
+        // very first line, so this chat only ever hears its own run.
+        // Upstream listened on the generic channels, which carry EVERY chat's
+        // output: with two chats running at once, one chat could show the
+        // other's messages, take its completion event and stop listening,
+        // and lose its own reply until the history was reloaded.
+        // Web mode has no tagged channels, so it keeps the generic ones.
         // --------------------------------------------------------------------
 
-        console.log('[ClaudeCodeSession] Setting up generic event listeners first');
+        const runTag = `run-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        runTagRef.current = runTag;
+        const tagged = isTauriRuntime();
+        const channel = (base: string) => (tagged ? `${base}:run:${runTag}` : base);
+        // Generic channels (web mode only) are shared, so only use them while
+        // this chat has a run in flight
+        const accept = () => tagged || hasActiveSessionRef.current;
+
+        console.log('[ClaudeCodeSession] Listening on run channels for', runTag);
 
         let currentSessionId: string | null = claudeSessionId || effectiveSession?.id || null;
 
-        // The backend emits every line twice: first on the session-scoped
-        // channel, then on the generic one. While switching from generic to
-        // scoped listeners both can be active for a moment, so once a scoped
-        // listener has received an event on a channel, the generic listener
-        // for that channel ignores what follows (one flag per channel, so a
-        // completion event can never be skipped).
-        const scopedChannelActive = { output: false, error: false, complete: false };
-        // DFO fork: the generic channels carry every chat's output. Only use
-        // them while this chat has a run in flight (they are dropped once it
-        // switches to its own session-scoped channels or finishes).
-        const genericAllowed = () => hasActiveSessionRef.current;
-
-        // Helper to attach session-specific listeners **once we are sure**
-        const attachSessionSpecificListeners = async (sid: string) => {
-          console.log('[ClaudeCodeSession] Attaching session-specific listeners for', sid);
-
-          const specificOutputUnlisten = await listen(`claude-output:${sid}`, (evt: any) => {
-            scopedChannelActive.output = true;
-            handleStreamMessage(evt.payload);
-          });
-
-          const specificErrorUnlisten = await listen(`claude-error:${sid}`, (evt: any) => {
-            scopedChannelActive.error = true;
-            console.error('Claude error (scoped):', evt.payload);
-            setError(evt.payload);
-          });
-
-          const specificCompleteUnlisten = await listen(`claude-complete:${sid}`, (evt: any) => {
-            scopedChannelActive.complete = true;
-            console.log('[ClaudeCodeSession] Received claude-complete (scoped):', evt.payload);
-            processComplete(evt.payload);
-          });
-
-          // Replace existing unlisten refs with these new ones (after cleaning up)
-          unlistenRefs.current.forEach((u) => u());
-          unlistenRefs.current = [specificOutputUnlisten, specificErrorUnlisten, specificCompleteUnlisten];
-        };
-
-        // Generic listeners (catch-all)
-        const genericOutputUnlisten = await listen('claude-output', async (event: any) => {
-          if (scopedChannelActive.output || !genericAllowed()) return;
+        const runOutputUnlisten = await listen(channel('claude-output'), async (event: any) => {
+          if (!accept()) return;
           handleStreamMessage(event.payload);
 
-          // Attempt to extract session_id on the fly (for the very first init)
+          // Pick up the session id from this run's init message
           try {
-            const msg = JSON.parse(event.payload) as ClaudeStreamMessage;
-            if (msg.type === 'system' && msg.subtype === 'init' && msg.session_id) {
-              if (currentSessionId && currentSessionId === msg.session_id) {
-                // Resumed chat kept its id: still move to its own channels so
-                // other chats' output stops arriving here (DFO fork)
-                await attachSessionSpecificListeners(msg.session_id);
-              } else {
-                console.log('[ClaudeCodeSession] Detected new session_id from generic listener:', msg.session_id);
-                currentSessionId = msg.session_id;
-                setClaudeSessionId(msg.session_id);
+            const msg = (typeof event.payload === 'string'
+              ? JSON.parse(event.payload)
+              : event.payload) as ClaudeStreamMessage;
+            if (msg.type === 'system' && msg.subtype === 'init' && msg.session_id
+                && msg.session_id !== currentSessionId) {
+              console.log('[ClaudeCodeSession] Session id from init:', msg.session_id);
+              currentSessionId = msg.session_id;
+              setClaudeSessionId(msg.session_id);
 
-                // If we haven't extracted session info before, do it now
-                if (!extractedSessionInfo) {
-                  const projectId = projectPath.replace(/[^a-zA-Z0-9]/g, '-');
-                  setExtractedSessionInfo({ sessionId: msg.session_id, projectId });
-                  
-                  // Save session data for restoration
-                  SessionPersistenceService.saveSession(
-                    msg.session_id,
-                    projectId,
-                    projectPath,
-                    messages.length
-                  );
-                }
+              // If we haven't extracted session info before, do it now
+              if (!extractedSessionInfo) {
+                const projectId = projectPath.replace(/[^a-zA-Z0-9]/g, '-');
+                setExtractedSessionInfo({ sessionId: msg.session_id, projectId });
 
-                // Switch to session-specific listeners
-                await attachSessionSpecificListeners(msg.session_id);
+                // Save session data for restoration
+                SessionPersistenceService.saveSession(
+                  msg.session_id,
+                  projectId,
+                  projectPath,
+                  messages.length
+                );
               }
             }
           } catch {
@@ -838,20 +803,19 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           }
         };
 
-        const genericErrorUnlisten = await listen('claude-error', (evt: any) => {
-          if (scopedChannelActive.error || !genericAllowed()) return;
+        const runErrorUnlisten = await listen(channel('claude-error'), (evt: any) => {
+          if (!accept()) return;
           console.error('Claude error:', evt.payload);
           setError(evt.payload);
         });
 
-        const genericCompleteUnlisten = await listen('claude-complete', (evt: any) => {
-          if (scopedChannelActive.complete || !genericAllowed()) return;
-          console.log('[ClaudeCodeSession] Received claude-complete (generic):', evt.payload);
+        const runCompleteUnlisten = await listen(channel('claude-complete'), (evt: any) => {
+          if (!accept()) return;
+          console.log('[ClaudeCodeSession] Received claude-complete for', runTag, evt.payload);
           processComplete(evt.payload);
         });
 
-        // Store the generic unlisteners for now; they may be replaced later.
-        unlistenRefs.current = [genericOutputUnlisten, genericErrorUnlisten, genericCompleteUnlisten];
+        unlistenRefs.current = [runOutputUnlisten, runErrorUnlisten, runCompleteUnlisten];
 
         // --------------------------------------------------------------------
         // 2️⃣  Auto-checkpoint logic moved after listener setup (unchanged)
@@ -916,13 +880,13 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           console.log('[ClaudeCodeSession] Resuming session:', effectiveSession.id);
           trackEvent.sessionResumed(effectiveSession.id);
           trackEvent.modelSelected(model);
-          await api.resumeClaudeCode(projectPath, effectiveSession.id, prompt, model);
+          await api.resumeClaudeCode(projectPath, effectiveSession.id, prompt, model, runTagRef.current ?? undefined);
         } else {
           console.log('[ClaudeCodeSession] Starting new session');
           setIsFirstPrompt(false);
           trackEvent.sessionCreated(model, 'prompt_input');
           trackEvent.modelSelected(model);
-          await api.executeClaudeCode(projectPath, prompt, model);
+          await api.executeClaudeCode(projectPath, prompt, model, runTagRef.current ?? undefined);
         }
       }
     } catch (err) {
@@ -1067,7 +1031,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       const sessionStartTime = messages.length > 0 ? messages[0].timestamp || Date.now() : Date.now();
       const duration = Date.now() - sessionStartTime;
       
-      await api.cancelClaudeExecution(claudeSessionId);
+      await api.cancelClaudeExecution(claudeSessionId, runTagRef.current ?? undefined);
       
       // Calculate metrics for enhanced analytics
       const metrics = sessionMetrics.current;
