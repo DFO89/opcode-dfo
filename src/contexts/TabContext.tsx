@@ -415,9 +415,31 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (entry.type !== 'chat' || !entry.sessionId) return null;
     const openTab = tabs.find(t => t.type === 'chat' && t.sessionId === entry.sessionId);
     if (openTab) return openTab.id;
-    // The chat's tab was closed or reused: reopen it in a new tab
     const sessionData = resolveEntrySession(entry);
-    if (!sessionData || tabs.length >= MAX_TABS) return null;
+    if (!sessionData) return null;
+    // DFO fork: the chat's own tab became the chat list (sidebar Chats):
+    // turn it back into the chat in place instead of opening another tab
+    if (sameTab && sameTab.type === 'projects' && !sameTab.hasUnsavedChanges) {
+      setTabs(prev => prev.map(t => (
+        t.id === sameTab.id
+          ? {
+              ...t,
+              type: 'chat',
+              title: entry.title,
+              icon: 'message-square',
+              sessionId: entry.sessionId,
+              sessionData,
+              initialProjectPath: entry.initialProjectPath || sessionData.project_path,
+              homeRequest: undefined,
+              status: 'idle',
+              updatedAt: new Date(),
+            }
+          : t
+      )));
+      return sameTab.id;
+    }
+    // The chat's tab was closed or reused: reopen it in a new tab
+    if (tabs.length >= MAX_TABS) return null;
     const now = new Date();
     const reopened: Tab = {
       id: generateTabId(),
@@ -506,38 +528,63 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // DFO fork: sidebar "Chats" button. Shows the all-sessions list for the
   // project of the chat you're in (or the last list shown, or ClaudeVault).
   // Reuses an open projects tab; navigation history records it like any click.
+  //
+  // The list opens in the tab you're in (11.22.26 fix: it used to jump to the
+  // first projects tab, so pressing Chats from a new tab changed some other
+  // tab). Exceptions, where it opens in a new tab right next to this one
+  // instead: a chat with a reply still running (switching the tab away would
+  // cut off its live view) and a tab with unsaved changes.
   const goToChats = useCallback(() => {
     const active = activeTabId ? tabs.find(t => t.id === activeTabId) : undefined;
     const chatProjectPath =
       active?.type === 'chat'
         ? active.initialProjectPath || active.sessionData?.project_path
         : undefined;
-    const existingHome =
-      (active?.type === 'projects' ? active : undefined) || tabs.find(t => t.type === 'projects');
+    const lastListPath =
+      (active?.type === 'projects' ? active.initialProjectPath : undefined) ||
+      tabs.find(t => t.type === 'projects' && t.initialProjectPath)?.initialProjectPath;
+    const keepActive =
+      !active ||
+      (active.type === 'chat' && active.status === 'running') ||
+      active.hasUnsavedChanges;
 
     const show = (projectPath: string | undefined) => {
-      if (existingHome) {
+      if (active && !keepActive) {
+        // Turn the current tab into the chat list. A saved chat stays in
+        // history by session id, so Back still returns to it.
         setTabs(prev => prev.map(t => (
-          t.id === existingHome.id
+          t.id === active.id
             ? {
                 ...t,
+                type: 'projects',
+                title: 'Projects',
+                icon: 'folder',
+                sessionId: undefined,
+                sessionData: undefined,
                 initialProjectPath: projectPath ?? t.initialProjectPath,
                 homeRequest: Date.now(),
+                status: 'idle',
                 updatedAt: new Date(),
               }
             : t
         )));
-        setActiveTabId(existingHome.id);
+        setActiveTabId(active.id);
         return;
       }
       if (tabs.length >= MAX_TABS) return;
-      const created = createHomeTab(tabs.length, projectPath);
-      setTabs(prev => [...prev, { ...created, order: prev.length }]);
+      const activeIndex = active ? tabs.findIndex(t => t.id === active.id) : -1;
+      const insertAt = activeIndex >= 0 ? activeIndex + 1 : tabs.length;
+      const created = createHomeTab(insertAt, projectPath);
+      setTabs(prev => {
+        const next = [...prev];
+        next.splice(Math.min(insertAt, next.length), 0, created);
+        return next.map((t, index) => ({ ...t, order: index }));
+      });
       setActiveTabId(created.id);
     };
 
-    if (chatProjectPath || existingHome?.initialProjectPath) {
-      show(chatProjectPath || existingHome?.initialProjectPath);
+    if (chatProjectPath || lastListPath) {
+      show(chatProjectPath || lastListPath);
       return;
     }
     getDefaultProjectPath()
