@@ -349,6 +349,7 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
                 });
               }}
               onStreamingChange={handleStreamingChange}
+              isActive={isActive}
               onProjectPathChange={(path: string) => {
                 // Resumed chats keep their chat name; new chats show the folder
                 if (tab.sessionId || tab.sessionData) return;

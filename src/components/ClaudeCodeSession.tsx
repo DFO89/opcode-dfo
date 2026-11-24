@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
   Copy,
@@ -66,6 +66,11 @@ interface ClaudeCodeSessionProps {
    * Callback when project path changes
    */
   onProjectPathChange?: (path: string) => void;
+  /**
+   * DFO fork: whether this chat's tab is the one showing. Hidden tabs lose
+   * their scroll position, so the chat restores it when shown again.
+   */
+  isActive?: boolean;
 }
 
 /**
@@ -80,6 +85,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   className,
   onStreamingChange,
   onProjectPathChange,
+  isActive = true,
 }) => {
   const [projectPath] = useState(initialProjectPath || session?.project_path || "");
   const [messages, setMessages] = useState<ClaudeStreamMessage[]>([]);
@@ -300,36 +306,112 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   // the grouped row count, so it doesn't slide around while a reply streams)
   // DFO fork: only follow new output if you're already at the bottom.
   // Scrolled up to read? New replies leave you where you are.
+  //
+  // DFO fork (11.23.26): two fixes on top.
+  // 1. Switching tabs: a hidden tab is display:none, which wipes its scroll
+  //    position, so coming back showed the top of the chat. The chat now
+  //    remembers where you were (or that you were at the bottom) and puts
+  //    you back there when its tab shows again.
+  // 2. Bottom not quite reached: rows are virtualized and only measured once
+  //    drawn, so the page kept growing after the jump and the last reply sat
+  //    below the fold. scrollToBottom re-pins for a few frames until the
+  //    height settles, and any growth while you're at the bottom re-pins.
   const stickToBottomRef = useRef(true);
+  const savedScrollTopRef = useRef(0);
+  const pinFrameRef = useRef<number | null>(null);
+  const renderCountRef = useRef(0);
+  renderCountRef.current = renderItems.length;
+
+  const stopPinning = () => {
+    if (pinFrameRef.current !== null) {
+      cancelAnimationFrame(pinFrameRef.current);
+      pinFrameRef.current = null;
+    }
+  };
+
+  const scrollToBottom = useCallback(() => {
+    const el = parentRef.current;
+    if (!el || renderCountRef.current === 0) return;
+    stopPinning();
+    stickToBottomRef.current = true;
+    rowVirtualizer.scrollToIndex(renderCountRef.current - 1, { align: 'end', behavior: 'auto' });
+    let frames = 0;
+    let lastHeight = -1;
+    let stableFrames = 0;
+    const step = () => {
+      const node = parentRef.current;
+      if (!node || !stickToBottomRef.current) {
+        pinFrameRef.current = null;
+        return;
+      }
+      node.scrollTop = node.scrollHeight;
+      stableFrames = node.scrollHeight === lastHeight ? stableFrames + 1 : 0;
+      lastHeight = node.scrollHeight;
+      frames += 1;
+      // Keep going until the height holds still for a few frames (max ~1 s)
+      pinFrameRef.current = stableFrames < 4 && frames < 60 ? requestAnimationFrame(step) : null;
+    };
+    pinFrameRef.current = requestAnimationFrame(step);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowVirtualizer]);
+
   useEffect(() => {
     const el = parentRef.current;
     if (!el) return;
     const onScroll = () => {
+      // Hidden (display:none) tabs report zero sizes: ignore, keep the saved spot
+      if (el.clientHeight === 0) return;
+      savedScrollTopRef.current = el.scrollTop;
       stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     };
+    // You scrolling up wins over any re-pin still in progress
+    const onUserScroll = (e: Event) => {
+      if (e instanceof WheelEvent && e.deltaY > 0) return;
+      stopPinning();
+      if (e instanceof WheelEvent) stickToBottomRef.current = false;
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    el.addEventListener("wheel", onUserScroll, { passive: true });
+    el.addEventListener("pointerdown", onUserScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("wheel", onUserScroll);
+      el.removeEventListener("pointerdown", onUserScroll);
+    };
   });
-  useEffect(() => {
-    if (renderItems.length > 0 && stickToBottomRef.current) {
-      // Use a more precise scrolling method to ensure content is fully visible
-      setTimeout(() => {
-        const scrollElement = parentRef.current;
-        if (scrollElement && stickToBottomRef.current) {
-          // First, scroll using virtualizer to get close to the bottom
-          rowVirtualizer.scrollToIndex(renderItems.length - 1, { align: 'end', behavior: 'auto' });
 
-          // Then use direct scroll to ensure we reach the absolute bottom
-          requestAnimationFrame(() => {
-            scrollElement.scrollTo({
-              top: scrollElement.scrollHeight,
-              behavior: 'auto'
-            });
-          });
-        }
-      }, 50);
+  useEffect(() => () => stopPinning(), []);
+
+  // New rows: follow them if you're at the bottom
+  useEffect(() => {
+    if (isActive && renderItems.length > 0 && stickToBottomRef.current) {
+      scrollToBottom();
     }
-  }, [renderItems.length, rowVirtualizer]);
+  }, [renderItems.length, isActive, scrollToBottom]);
+
+  // Rows growing (measured, or a reply streaming in): stay pinned
+  const totalSize = rowVirtualizer.getTotalSize();
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!isActive || !el || el.clientHeight === 0 || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [totalSize, isActive]);
+
+  // Tab shown again: back to the bottom, or to where you were reading
+  useEffect(() => {
+    if (!isActive) {
+      stopPinning();
+      return;
+    }
+    const id = requestAnimationFrame(() => {
+      const el = parentRef.current;
+      if (!el) return;
+      if (stickToBottomRef.current) scrollToBottom();
+      else el.scrollTop = savedScrollTopRef.current;
+    });
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive]);
 
   // Calculate total tokens from messages
   useEffect(() => {
@@ -384,21 +466,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       // After loading history, we're continuing a conversation
       setIsFirstPrompt(false);
       
-      // Scroll to bottom after loading history
+      // Scroll to bottom after loading history (re-pins until rows settle)
       setTimeout(() => {
-        if (loadedMessages.length > 0) {
-          const scrollElement = parentRef.current;
-          if (scrollElement) {
-            // Use the same improved scrolling method
-            rowVirtualizer.scrollToIndex(loadedMessages.length - 1, { align: 'end', behavior: 'auto' });
-            requestAnimationFrame(() => {
-              scrollElement.scrollTo({
-                top: scrollElement.scrollHeight,
-                behavior: 'auto'
-              });
-            });
-          }
-        }
+        if (loadedMessages.length > 0) scrollToBottom();
       }, 100);
     } catch (err) {
       console.error("Failed to load session history:", err);
@@ -1574,22 +1644,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                       variant="ghost"
                       size="sm"
                       onClick={() => {
-                        // Use the improved scrolling method for manual scroll to bottom
-                        if (displayableMessages.length > 0) {
-                          const scrollElement = parentRef.current;
-                          if (scrollElement) {
-                            // First, scroll using virtualizer to get close to the bottom
-                            rowVirtualizer.scrollToIndex(renderItems.length - 1, { align: 'end', behavior: 'auto' });
-
-                            // Then use direct scroll to ensure we reach the absolute bottom
-                            requestAnimationFrame(() => {
-                              scrollElement.scrollTo({
-                                top: scrollElement.scrollHeight,
-                                behavior: 'smooth'
-                              });
-                            });
-                          }
-                        }
+                        // Jump to the very bottom, re-pinning until rows settle
+                        if (displayableMessages.length > 0) scrollToBottom();
                       }}
                       className="px-3 py-2 hover:bg-accent rounded-none"
                     >
