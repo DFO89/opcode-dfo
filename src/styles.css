@@ -686,6 +686,22 @@ html.is-macos body {
   line-height: inherit;
 }
 
+/* DFO fork: code blocks in replies wrap long lines instead of scrolling
+   sideways. !important beats the syntax highlighter's inline white-space:pre.
+   Copy still returns the original lines (soft wraps add no newlines). */
+.dfo-code-block pre,
+.dfo-code-block pre code,
+.dfo-code-block pre div,
+.dfo-code-block pre span {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere !important;
+  word-break: normal !important;
+}
+.dfo-code-block pre {
+  overflow-x: hidden;
+  padding-right: 5rem; /* keeps wrapped text out from under the Copy button */
+}
+
 .prose blockquote {
   font-weight: 500;
   font-style: italic;
