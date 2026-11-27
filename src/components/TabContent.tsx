@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { useTabState } from '@/hooks/useTabState';
 import { useScreenTracking } from '@/hooks/useAnalytics';
 import { Tab, useTabContext } from '@/contexts/TabContext';
@@ -693,15 +693,17 @@ export const TabContent: React.FC = () => {
   
   return (
     <div className="flex-1 h-full relative">
-      <AnimatePresence mode="wait">
-        {tabs.map((tab) => (
-          <TabPanel
-            key={tab.id}
-            tab={tab}
-            isActive={tab.id === activeTabId}
-          />
-        ))}
-      </AnimatePresence>
+      {/* DFO fork: no AnimatePresence here. Its mode="wait" renders ONLY the
+          closing tab during the exit animation, so closing any tab unmounted
+          every other tab and rebuilt it, and a chat mid-reply lost its live
+          view. Hidden tabs are display:none, so there is nothing to animate. */}
+      {tabs.map((tab) => (
+        <TabPanel
+          key={tab.id}
+          tab={tab}
+          isActive={tab.id === activeTabId}
+        />
+      ))}
       
       {tabs.length === 0 && (
         <div className="flex items-center justify-center h-full text-muted-foreground">
