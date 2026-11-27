@@ -9,6 +9,10 @@ import "./assets/shimmer.css";
 import "./styles.css";
 import "./styles/hud.css"; // DFO fork: HUD mode theme
 import AppIcon from "./assets/nfo/asterisk-logo.png";
+import { installExternalLinkHandler } from "./lib/dfoLinks";
+
+// DFO fork: links open in the default browser, never inside Opcode
+installExternalLinkHandler();
 
 // Initialize analytics before rendering
 analytics.initialize();

@@ -302,6 +302,7 @@ fn main() {
             // DFO: chat titles and chat deletion
             commands::dfo_sessions::delete_session,
             commands::dfo_sessions::get_session_title,
+            commands::dfo_links::open_external_url,
             commands::dfo_attachments::save_pasted_image,
             // Proxy Settings
             get_proxy_settings,
