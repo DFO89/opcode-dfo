@@ -1083,6 +1083,16 @@ export const api = {
     return apiCall<void>("stop_voice_playback");
   },
 
+  /** Reads one reply aloud now, voice mode on or off (DFO fork). Stops any playing reply first. */
+  async speakReply(text: string): Promise<void> {
+    return apiCall<void>("speak_reply", { text });
+  },
+
+  /** True while a reply is being read aloud (DFO fork). */
+  async isVoicePlaying(): Promise<boolean> {
+    return apiCall<boolean>("is_voice_playing");
+  },
+
   /** Restarts the reply being read aloud at the saved speed (DFO fork). True if one was playing. */
   async restartVoicePlayback(): Promise<boolean> {
     return apiCall<boolean>("restart_voice_playback");

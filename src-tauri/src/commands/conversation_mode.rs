@@ -266,6 +266,42 @@ fn spawn_speak(input: SpeakInput, voice: &std::path::Path, speed: f64) -> Result
     }
 }
 
+/// DFO fork: reads one reply aloud on demand (the speaker button on a reply),
+/// whether Conversation Mode is on or off. Stops any playing reply first. The
+/// text goes through tts_current.txt (long replies are too big for a command
+/// line), which also lets a speed or voice change restart it.
+#[tauri::command]
+pub async fn speak_reply(text: String) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("Nothing to read".to_string());
+    }
+    let home = home_dir().ok_or_else(|| "Could not find the home directory".to_string())?;
+    let text_file = home.join(".claude").join("hooks").join("tts_current.txt");
+    fs::write(&text_file, text.as_bytes())
+        .map_err(|e| format!("Could not save the reply for reading: {}", e))?;
+    let speed = get_voice_length_scale().await?;
+    let voice = voice_path(&get_voice().await?)
+        .unwrap_or_else(|| PathBuf::from(VOICES_DIR).join(format!("{}.onnx", DEFAULT_VOICE)));
+    stop_voice();
+    spawn_speak(SpeakInput::File(text_file), &voice, speed)
+}
+
+/// DFO fork: true while a reply is being read aloud.
+#[tauri::command]
+pub async fn is_voice_playing() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let home = home_dir().ok_or_else(|| "Could not find the home directory".to_string())?;
+        Ok(tokio::task::spawn_blocking(move || playing_voice_pid(&home).is_some())
+            .await
+            .unwrap_or(false))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
 /// Stops the reply that is playing right now, without changing the on/off state.
 #[tauri::command]
 pub async fn stop_voice_playback() -> Result<(), String> {

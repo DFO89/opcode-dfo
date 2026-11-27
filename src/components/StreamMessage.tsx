@@ -7,8 +7,11 @@ import {
   CheckCircle2,
   Copy,
   Check,
-  Info
+  Info,
+  Volume2,
+  Square
 } from "lucide-react";
+import { api } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import ReactMarkdown from "react-markdown";
@@ -171,6 +174,83 @@ const CopyReplyButton: React.FC<{ text: string }> = ({ text }) => {
   );
 };
 
+/** Window event when a speaker button starts reading: detail = button id */
+const SPEAK_START_EVENT = 'dfo-speak-start';
+let speakButtonSeq = 0;
+
+/**
+ * DFO fork: speaker button on a reply. Reads it aloud in the saved voice and
+ * speed, voice mode on or off. Click again while it plays to stop. Starting
+ * another reply stops this one (the backend never stacks voices).
+ */
+const SpeakReplyButton: React.FC<{ text: string }> = ({ text }) => {
+  const idRef = useRef(++speakButtonSeq);
+  const [playing, setPlaying] = useState(false);
+  const pollRef = useRef<number | undefined>(undefined);
+
+  const stopPolling = () => {
+    window.clearInterval(pollRef.current);
+    pollRef.current = undefined;
+  };
+
+  useEffect(() => {
+    const onOtherStart = (e: Event) => {
+      if ((e as CustomEvent<number>).detail !== idRef.current) {
+        stopPolling();
+        setPlaying(false);
+      }
+    };
+    window.addEventListener(SPEAK_START_EVENT, onOtherStart);
+    return () => {
+      window.removeEventListener(SPEAK_START_EVENT, onOtherStart);
+      stopPolling();
+    };
+  }, []);
+
+  const handleClick = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (playing) {
+      stopPolling();
+      setPlaying(false);
+      api.stopVoicePlayback().catch(err => console.error('Stop failed:', err));
+      return;
+    }
+    window.dispatchEvent(new CustomEvent(SPEAK_START_EVENT, { detail: idRef.current }));
+    try {
+      await api.speakReply(text);
+    } catch (err) {
+      console.error('Could not read the reply aloud:', err);
+      return;
+    }
+    setPlaying(true);
+    // Flip back to the speaker icon when the reading ends
+    stopPolling();
+    pollRef.current = window.setInterval(async () => {
+      const still = await api.isVoicePlaying().catch(() => false);
+      if (!still) {
+        stopPolling();
+        setPlaying(false);
+      }
+    }, 1000);
+  };
+
+  const label = playing ? "Stop reading" : "Read aloud";
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      title={label}
+      aria-label={label}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+        playing ? "opacity-100 text-primary" : "opacity-0 group-hover/reply:opacity-100"
+      )}
+    >
+      {playing ? <Square className="h-3.5 w-3.5 fill-current" /> : <Volume2 className="h-3.5 w-3.5" />}
+    </button>
+  );
+};
+
 /**
  * Component to render a single Claude Code stream message
  */
@@ -249,7 +329,8 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
           <div className="flex-1 space-y-2 min-w-0">
             {body}
             {copyText && (
-              <div className="flex justify-end -mb-2 -mr-2">
+              <div className="flex justify-end gap-0.5 -mb-2 -mr-2">
+                <SpeakReplyButton text={copyText} />
                 <CopyReplyButton text={copyText} />
               </div>
             )}

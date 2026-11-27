@@ -290,6 +290,8 @@ fn main() {
             commands::conversation_mode::get_conversation_mode,
             commands::conversation_mode::set_conversation_mode,
             commands::conversation_mode::stop_voice_playback,
+            commands::conversation_mode::speak_reply,
+            commands::conversation_mode::is_voice_playing,
             commands::conversation_mode::restart_voice_playback,
             commands::conversation_mode::list_voices,
             commands::conversation_mode::get_voice,
