@@ -97,11 +97,32 @@ fn clean_title(raw: &str) -> Option<String> {
     Some(collapsed)
 }
 
-/// Reads the tail of a session file and returns its best title, if any.
+/// Returns the best title of a session file. The tail is read first; when it
+/// holds no rename or AI title, the whole file is read, so a title written
+/// long ago (and never re-appended) still counts.
 fn scan_session_title(path: &Path) -> Option<String> {
+    let (tail, started_mid_file) = scan_titles_from(path, Some(TITLE_TAIL_BYTES))?;
+    if tail.custom.is_some() || tail.ai.is_some() || !started_mid_file {
+        return tail.best();
+    }
+    let (full, _) = scan_titles_from(path, None)?;
+    full.best()
+}
+
+/// `true` when the chat has a rename or an AI title anywhere in its file.
+pub(crate) fn session_has_name(path: &Path) -> bool {
+    match scan_titles_from(path, None) {
+        Some((scan, _)) => scan.custom.is_some() || scan.ai.is_some(),
+        None => false,
+    }
+}
+
+/// Scans the last `tail_bytes` of a file (whole file for `None`). Also says
+/// whether the scan started partway into the file.
+fn scan_titles_from(path: &Path, tail_bytes: Option<u64>) -> Option<(TitleScan, bool)> {
     let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(TITLE_TAIL_BYTES);
+    let start = tail_bytes.map_or(0, |t| len.saturating_sub(t));
     file.seek(SeekFrom::Start(start)).ok()?;
 
     let mut reader = BufReader::new(file);
@@ -126,7 +147,7 @@ fn scan_session_title(path: &Path) -> Option<String> {
             scan.feed_line(line.trim_end());
         }
     }
-    scan.best()
+    Some((scan, start > 0))
 }
 
 /// Returns the display title of a session file: the most recent custom

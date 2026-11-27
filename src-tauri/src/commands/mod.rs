@@ -3,6 +3,7 @@ pub mod claude;
 pub mod conversation_mode;
 pub mod dfo_attachments;
 pub mod dfo_sessions;
+pub mod dfo_autotitle;
 pub mod mcp;
 pub mod proxy;
 pub mod slash_commands;

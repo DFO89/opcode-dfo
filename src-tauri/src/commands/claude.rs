@@ -554,7 +554,7 @@ fn extract_first_user_message(jsonl_path: &PathBuf) -> (Option<String>, Option<S
 
 /// Helper function to create a tokio Command with proper environment variables
 /// This ensures commands like Claude can find Node.js and other dependencies
-fn create_command_with_env(program: &str) -> Command {
+pub(crate) fn create_command_with_env(program: &str) -> Command {
     // Convert std::process::Command to tokio::process::Command
     let _std_cmd = crate::claude_binary::create_command_with_env(program);
 
@@ -1547,6 +1547,8 @@ async fn spawn_claude_process(
 
     validate_project_dir(&project_path)?;
     let run_tag = sanitize_run_tag(run_tag);
+    // DFO fork: kept for naming the chat once the run finishes
+    let project_path_for_name = project_path.clone();
 
     // Spawn the process
     let mut child = cmd
@@ -1694,6 +1696,23 @@ async fn spawn_claude_process(
                     }
                     // Also emit to the generic event for backward compatibility
                     let _ = app_handle_wait.emit("claude-complete", status.success());
+
+                    // DFO fork: give a nameless chat an automatic name
+                    let finished_sid = session_id_holder_clone3.lock().unwrap().clone();
+                    if let (true, Some(sid)) = (status.success(), finished_sid) {
+                        if let Ok(claude_dir) = get_claude_dir() {
+                            let path = session_jsonl_path(
+                                &claude_dir.join("projects"),
+                                &project_path_for_name,
+                                &sid,
+                            );
+                            super::dfo_autotitle::maybe_name_session(
+                                app_handle_wait.clone(),
+                                path,
+                                sid,
+                            );
+                        }
+                    }
                 }
                 Err(e) => {
                     log::error!("Failed to wait for Claude process: {}", e);

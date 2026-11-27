@@ -16,6 +16,17 @@ const RESTORED_PLACEHOLDER = 'Restored session';
 /** Window event fired after a chat was deleted: detail = { sessionId, projectId } */
 export const SESSION_DELETED_EVENT = 'dfo-session-deleted';
 
+/** Backend event after a chat got its automatic name: payload = { sessionId, title } */
+export const SESSION_TITLE_CHANGED_EVENT = 'dfo-session-title-changed';
+
+/** Window event telling open chat lists to reload (names changed) */
+export const SESSION_LIST_REFRESH_EVENT = 'dfo-session-list-refresh';
+
+export interface SessionTitleChangedDetail {
+  sessionId: string;
+  title: string;
+}
+
 export interface SessionDeletedDetail {
   sessionId: string;
   projectId: string;

@@ -14,8 +14,12 @@ import {
   getChatTabTitle,
   getProjectFolderName,
   SESSION_DELETED_EVENT,
+  SESSION_LIST_REFRESH_EVENT,
+  SESSION_TITLE_CHANGED_EVENT,
   type SessionDeletedDetail,
+  type SessionTitleChangedDetail,
 } from '@/lib/dfoSessions';
+import { listen } from '@/lib/tauriEvents';
 import { getDefaultProjectPath, resolveProject } from '@/lib/dfoHome';
 
 /** Claude Code's folder name for a project path (non-alphanumerics become '-'). */
@@ -117,6 +121,24 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
       console.warn('Could not refresh sessions:', err);
     }
   };
+
+  // DFO fork: an open chat list reloads when a chat gets named, and when the
+  // window regains focus (picks up a /rename done in the terminal)
+  const selectedProjectRef = useRef<Project | null>(null);
+  selectedProjectRef.current = selectedProject;
+  useEffect(() => {
+    if (!isActive || tab.type !== 'projects') return;
+    const reload = () => {
+      if (selectedProjectRef.current) refreshSessions(selectedProjectRef.current);
+    };
+    window.addEventListener(SESSION_LIST_REFRESH_EVENT, reload);
+    window.addEventListener('focus', reload);
+    return () => {
+      window.removeEventListener(SESSION_LIST_REFRESH_EVENT, reload);
+      window.removeEventListener('focus', reload);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, tab.type]);
   
   const loadProjects = async (): Promise<Project[] | null> => {
     try {
@@ -496,36 +518,65 @@ export const TabContent: React.FC = () => {
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
 
-  // Keep the active chat's tab title in sync with renames made in Claude Code
-  // (custom title, else AI title). Runs when a chat tab becomes active, when
-  // it finishes streaming, and when the window regains focus.
-  const activeTab = tabs.find(t => t.id === activeTabId);
-  const activeChatSessionId = activeTab?.type === 'chat' ? activeTab.sessionId : undefined;
-  const activeChatProjectId = activeTab?.type === 'chat'
-    ? (activeTab.sessionData?.project_id as string | undefined) ||
-      (activeTab.initialProjectPath ? encodeProjectId(activeTab.initialProjectPath) : undefined)
-    : undefined;
-  const activeChatStatus = activeTab?.type === 'chat' ? activeTab.status : undefined;
+  // Keep every chat tab's title in sync with its chat file (rename, else AI
+  // or automatic name). DFO fork: upstream only refreshed the active tab, so
+  // background tabs kept stale names. Runs when any chat tab opens, switches
+  // chat or finishes a reply, and when the window regains focus.
+  const chatTabsKey = tabs
+    .filter(t => t.type === 'chat')
+    .map(t => `${t.id}|${t.sessionId ?? ''}|${t.status ?? ''}`)
+    .join(',');
   useEffect(() => {
-    if (!activeTabId || !activeChatSessionId || !activeChatProjectId) return;
-    if (activeChatStatus === 'running') return;
     let cancelled = false;
-    const refresh = async () => {
-      const title = await fetchSessionTitle(activeChatProjectId, activeChatSessionId);
-      if (cancelled || !title) return;
-      const current = tabsRef.current.find(t => t.id === activeTabId);
-      if (current && current.sessionId === activeChatSessionId && current.title !== title) {
-        // Title only: changing sessionData would make the chat reload its history
-        updateTab(activeTabId, { title });
+    const refreshAll = () => {
+      for (const t of tabsRef.current) {
+        if (t.type !== 'chat' || !t.sessionId || t.status === 'running') continue;
+        const projectId =
+          (t.sessionData?.project_id as string | undefined) ||
+          (t.initialProjectPath ? encodeProjectId(t.initialProjectPath) : undefined);
+        if (!projectId) continue;
+        const { id: tabId, sessionId } = t;
+        fetchSessionTitle(projectId, sessionId).then(title => {
+          if (cancelled || !title) return;
+          const current = tabsRef.current.find(x => x.id === tabId);
+          if (current && current.sessionId === sessionId && current.title !== title) {
+            // Title only: changing sessionData would make the chat reload its history
+            updateTab(tabId, { title });
+          }
+        });
       }
     };
-    refresh();
-    window.addEventListener('focus', refresh);
+    refreshAll();
+    window.addEventListener('focus', refreshAll);
     return () => {
       cancelled = true;
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('focus', refreshAll);
     };
-  }, [activeTabId, activeChatSessionId, activeChatProjectId, activeChatStatus, updateTab]);
+  }, [chatTabsKey, updateTab]);
+
+  // A chat got its automatic name in the background: rename its tabs now and
+  // tell open chat lists to reload
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    listen<SessionTitleChangedDetail>(SESSION_TITLE_CHANGED_EVENT, (event) => {
+      const { sessionId, title } = event.payload || ({} as SessionTitleChangedDetail);
+      if (!sessionId || !title) return;
+      for (const t of tabsRef.current) {
+        if (t.type === 'chat' && t.sessionId === sessionId && t.title !== title) {
+          updateTab(t.id, { title });
+        }
+      }
+      window.dispatchEvent(new CustomEvent(SESSION_LIST_REFRESH_EVENT));
+    }).then(fn => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [updateTab]);
 
   // A chat was deleted from a session list: close its tabs and forget it
   useEffect(() => {
