@@ -364,9 +364,21 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       savedScrollTopRef.current = el.scrollTop;
       stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     };
+    // Safety net (12.1.26): scrolling down while already at the bottom means
+    // the chat height may be stale. Re-measure the drawn rows so the rest of
+    // the reply becomes reachable without the down-arrow button.
+    const remeasureIfStuck = () => {
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) return;
+      el.querySelectorAll<HTMLElement>(":scope > div > [data-index]").forEach((row) =>
+        rowVirtualizer.measureElement(row)
+      );
+    };
     // You scrolling up wins over any re-pin still in progress
     const onUserScroll = (e: Event) => {
-      if (e instanceof WheelEvent && e.deltaY > 0) return;
+      if (e instanceof WheelEvent && e.deltaY > 0) {
+        remeasureIfStuck();
+        return;
+      }
       stopPinning();
       if (e instanceof WheelEvent) stickToBottomRef.current = false;
     };
@@ -1360,19 +1372,19 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           minHeight: '100px',
         }}
       >
-        <AnimatePresence>
-          {rowVirtualizer.getVirtualItems().map((virtualItem) => {
+        {/* DFO fork (12.1.26): plain rows, no AnimatePresence. Its exiting
+            "ghost" rows kept the same data-index, so the virtualizer could
+            measure the ghost and stop watching the real row, freezing the
+            chat height short of the newest reply. */}
+        {rowVirtualizer.getVirtualItems().map((virtualItem) => {
             const item = renderItems[virtualItem.index];
             if (!item) return null;
             return (
-              <motion.div
+              <div
                 key={virtualItem.key}
                 data-index={virtualItem.index}
                 ref={(el) => el && rowVirtualizer.measureElement(el)}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ duration: 0.2 }}
-                className="absolute inset-x-4 pb-[var(--dfo-message-gap)]"
+                className="dfo-row-fade absolute inset-x-4 pb-[var(--dfo-message-gap)]"
                 style={{
                   top: virtualItem.start,
                 }}
@@ -1396,10 +1408,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                   />
                 )}
                 </div>
-              </motion.div>
+              </div>
             );
           })}
-        </AnimatePresence>
       </div>
 
       {/* Loading indicator under the latest message */}

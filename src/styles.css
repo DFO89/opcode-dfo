@@ -799,6 +799,15 @@ html.is-macos body {
   100% { content: "◐"; transform: scale(1); }
 }
 
+/* DFO fork: chat rows fade in (replaces framer-motion, which left ghost rows) */
+@keyframes dfo-row-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.dfo-row-fade {
+  animation: dfo-row-fade 0.2s ease-out;
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;
