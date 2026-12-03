@@ -236,7 +236,11 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
   };
   
   // Panel visibility - hide when not active
-  const panelVisibilityClass = isActive ? "" : "hidden";
+  // DFO fork (12.3.26): inactive tabs are invisible overlays, not display:none.
+  // display:none collapsed every chat row to 0 height and reset the scroll
+  // position, so coming back to a chat restored onto a shorter page and landed
+  // a bit above where you were. Invisible tabs keep their layout and scroll.
+  const panelVisibilityClass = isActive ? "" : "absolute inset-0 invisible pointer-events-none";
   
   const renderContent = () => {
     switch (tab.type) {
@@ -496,6 +500,7 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
         exit={{ opacity: 0, y: -8 }}
         transition={{ duration: 0.15 }}
         className={`h-full w-full ${panelVisibilityClass}`}
+        aria-hidden={!isActive || undefined}
       >
         <Suspense
           fallback={
