@@ -21,6 +21,7 @@ interface SerializedTab {
   status: Tab['status'];
   hasUnsavedChanges: boolean;
   order: number;
+  pinned?: boolean;
   icon?: string;
   createdAt: string;
   updatedAt: string;
@@ -81,6 +82,7 @@ export class TabPersistenceService {
         status: tab.status === 'running' ? 'idle' : tab.status, // Reset running status
         hasUnsavedChanges: false, // Reset unsaved changes
         order: tab.order,
+        pinned: tab.pinned || undefined,
         icon: tab.icon,
         createdAt: tab.createdAt instanceof Date ? tab.createdAt.toISOString() : tab.createdAt,
         updatedAt: tab.updatedAt instanceof Date ? tab.updatedAt.toISOString() : tab.updatedAt

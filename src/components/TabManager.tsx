@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence, Reorder } from 'framer-motion';
-import { X, Plus, MessageSquare, Bot, AlertCircle, Loader2, Folder, BarChart, Server, Settings, FileText } from 'lucide-react';
+import { X, Pin, PinOff, Plus, MessageSquare, Bot, AlertCircle, Loader2, Folder, BarChart, Server, Settings, FileText } from 'lucide-react';
 import { useTabState } from '@/hooks/useTabState';
 import { Tab, useTabContext } from '@/contexts/TabContext';
 import { cn } from '@/lib/utils';
@@ -13,11 +13,12 @@ interface TabItemProps {
   isActive: boolean;
   onClose: (id: string) => void;
   onClick: (id: string) => void;
+  onContextMenu?: (id: string, x: number, y: number) => void;
   isDragging?: boolean;
   setDraggedTabId?: (id: string | null) => void;
 }
 
-const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, isDragging = false, setDraggedTabId }) => {
+const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, onContextMenu, isDragging = false, setDraggedTabId }) => {
   const [isHovered, setIsHovered] = useState(false);
   
   const getIcon = () => {
@@ -85,6 +86,10 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, isDr
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onClick={() => onClick(tab.id)}
+      onContextMenu={(e: React.MouseEvent) => {
+        e.preventDefault();
+        onContextMenu?.(tab.id, e.clientX, e.clientY);
+      }}
       onDragStart={() => setDraggedTabId?.(tab.id)}
       onDragEnd={() => setDraggedTabId?.(null)}
     >
@@ -114,7 +119,15 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, isDr
         )}
       </div>
 
-      {/* Close Button - Always reserves space */}
+      {/* DFO fork: pinned tabs show a pin where the close button goes */}
+      {tab.pinned ? (
+        <span
+          className="flex-shrink-0 w-4 h-4 flex items-center justify-center text-primary"
+          title="Pinned (right-click to unpin)"
+        >
+          <Pin className="w-3 h-3" />
+        </span>
+      ) : (
       <button
         onClick={(e) => {
           e.stopPropagation();
@@ -131,6 +144,7 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, isDr
       >
         <X className="w-3 h-3" />
       </button>
+      )}
 
     </Reorder.Item>
   );
@@ -152,7 +166,34 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
   } = useTabState();
 
   // Access reorderTabs from context
-  const { reorderTabs } = useTabContext();
+  const { reorderTabs, updateTab } = useTabContext();
+
+  // DFO fork: right-click menu to pin/unpin. Pinned tabs gather at the left.
+  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!tabMenu) return;
+    const close = () => setTabMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('blur', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [tabMenu]);
+
+  const togglePin = (id: string) => {
+    const from = tabs.findIndex(t => t.id === id);
+    if (from === -1) return;
+    const pinning = !tabs[from].pinned;
+    // Pinning: go to the end of the pinned group. Unpinning: just after it.
+    const pinnedCount = tabs.filter(t => t.pinned).length;
+    const to = pinning ? pinnedCount : pinnedCount - 1;
+    updateTab(id, { pinned: pinning });
+    if (to !== from) reorderTabs(from, to);
+  };
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [showLeftScroll, setShowLeftScroll] = useState(false);
@@ -317,8 +358,34 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
     });
   };
 
+  const menuTab = tabMenu ? tabs.find(t => t.id === tabMenu.id) : undefined;
+
   return (
     <div className={cn("flex items-stretch bg-muted/15 relative", className)}>
+      {menuTab && tabMenu && (
+        <div
+          className="fixed z-[100] min-w-[140px] rounded-md border border-border bg-popover text-popover-foreground shadow-md py-1 text-xs"
+          style={{ left: tabMenu.x, top: tabMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+            onClick={() => { togglePin(menuTab.id); setTabMenu(null); }}
+          >
+            {menuTab.pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+            {menuTab.pinned ? 'Unpin tab' : 'Pin tab'}
+          </button>
+          {!menuTab.pinned && (
+            <button
+              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent text-left"
+              onClick={() => { setTabMenu(null); handleCloseTab(menuTab.id); }}
+            >
+              <X className="w-3.5 h-3.5" />
+              Close tab
+            </button>
+          )}
+        </div>
+      )}
       {/* Left fade gradient */}
       {showLeftScroll && (
         <div className="absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-muted/15 to-transparent pointer-events-none z-10" />
@@ -368,6 +435,7 @@ export const TabManager: React.FC<TabManagerProps> = ({ className }) => {
                 isActive={tab.id === activeTabId}
                 onClose={handleCloseTab}
                 onClick={switchToTab}
+                onContextMenu={(id, x, y) => setTabMenu({ id, x, y })}
                 isDragging={draggedTabId === tab.id}
                 setDraggedTabId={setDraggedTabId}
               />

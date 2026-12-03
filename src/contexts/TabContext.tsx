@@ -20,6 +20,7 @@ export interface Tab {
   status: 'active' | 'idle' | 'running' | 'complete' | 'error';
   hasUnsavedChanges: boolean;
   order: number;
+  pinned?: boolean; // DFO fork: pinned tabs sit at the left and can't be closed until unpinned
   icon?: string;
   createdAt: Date;
   updatedAt: Date;

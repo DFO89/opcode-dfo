@@ -256,6 +256,9 @@ export const useTabState = (): UseTabStateReturn => {
     const tab = getTabById(id);
     if (!tab) return true;
 
+    // DFO fork: pinned tabs only close after being unpinned (X, Ctrl+W, close events)
+    if (tab.pinned && !force) return false;
+
     // Check for unsaved changes
     if (!force && tab.hasUnsavedChanges) {
       // In a real implementation, you'd show a confirmation dialog here
