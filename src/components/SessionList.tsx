@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { AlertTriangle, Clock, Loader2, MessageSquare, Trash2 } from "lucide-react";
+import { AlertTriangle, Clock, Loader2, MessageSquare, Search, Trash2, X } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
@@ -89,7 +90,23 @@ export const SessionList: React.FC<SessionListProps> = ({
   className,
 }) => {
   const [currentPage, setCurrentPage] = useState(1);
+  const [query, setQuery] = useState("");
   const { tabs } = useTabContext();
+
+  // Search: every word must appear in the chat's name, first message, date or id
+  const filteredSessions = React.useMemo(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return sessions;
+    return sessions.filter(session => {
+      const haystack = [
+        session.title,
+        session.first_message,
+        formatSessionDate(session),
+        session.id,
+      ].filter(Boolean).join(" ").toLowerCase();
+      return words.every(w => haystack.includes(w));
+    });
+  }, [sessions, query]);
 
   // Delete confirmation state
   const [pendingDelete, setPendingDelete] = useState<Session | null>(null);
@@ -143,15 +160,15 @@ export const SessionList: React.FC<SessionListProps> = ({
     : '';
 
   // Calculate pagination
-  const totalPages = Math.ceil(sessions.length / ITEMS_PER_PAGE);
+  const totalPages = Math.ceil(filteredSessions.length / ITEMS_PER_PAGE);
   const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
   const endIndex = startIndex + ITEMS_PER_PAGE;
-  const currentSessions = sessions.slice(startIndex, endIndex);
+  const currentSessions = filteredSessions.slice(startIndex, endIndex);
   
-  // Reset to page 1 if sessions change
+  // Reset to page 1 if sessions or the search change
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [sessions.length]);
+  }, [sessions.length, query]);
   
   return (
     <TooltipProvider>
@@ -168,6 +185,36 @@ export const SessionList: React.FC<SessionListProps> = ({
             onEditFile={onEditClaudeFile}
           />
         </motion.div>
+      )}
+
+      {/* Search chats */}
+      <div className="relative">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Escape") setQuery(""); }}
+          placeholder="Search chats by name or first message"
+          aria-label="Search chats"
+          className="pl-9 pr-9"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery("")}
+            className="absolute right-2 top-1/2 -translate-y-1/2 h-6 w-6 flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            title="Clear search"
+            aria-label="Clear search"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {query && filteredSessions.length === 0 && (
+        <p className="text-sm text-muted-foreground text-center py-8">
+          No chats match "{query}"
+        </p>
       )}
 
       <AnimatePresence mode="popLayout">
