@@ -2,6 +2,7 @@ pub mod agents;
 pub mod claude;
 pub mod conversation_mode;
 pub mod dfo_attachments;
+pub mod dfo_search;
 pub mod dfo_sessions;
 pub mod dfo_autotitle;
 pub mod dfo_links;

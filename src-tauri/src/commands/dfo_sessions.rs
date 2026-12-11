@@ -187,7 +187,7 @@ pub(crate) fn is_valid_session_id(id: &str) -> bool {
 }
 
 /// A project id is a single folder name inside `~/.claude/projects`.
-fn is_valid_project_id(id: &str) -> bool {
+pub(crate) fn is_valid_project_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 255
         && id != "."

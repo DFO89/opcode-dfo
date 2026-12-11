@@ -25,6 +25,13 @@ import {
   SESSION_DELETED_EVENT,
   type SessionDeletedDetail,
 } from "@/lib/dfoSessions";
+import {
+  requestChatFind,
+  searchChatText,
+  searchWords,
+  wordStartIndexes,
+  type ChatSearchHit,
+} from "@/lib/dfoChatSearch";
 import type { Session, ClaudeMdFile } from "@/lib/api";
 
 interface SessionListProps {
@@ -60,6 +67,30 @@ interface SessionListProps {
 
 const ITEMS_PER_PAGE = 12;
 
+/** Snippet with the search words in bold. */
+const HighlightedSnippet: React.FC<{ text: string; words: string[] }> = ({ text, words }) => {
+  const lower = text.toLowerCase();
+  const marks: Array<[number, number]> = [];
+  for (const w of words) {
+    for (const i of wordStartIndexes(lower, w)) marks.push([i, i + w.length]);
+  }
+  marks.sort((a, b) => a[0] - b[0]);
+  const parts: React.ReactNode[] = [];
+  let pos = 0;
+  marks.forEach(([start, end], k) => {
+    if (start < pos) return; // overlapping word: already bold
+    if (start > pos) parts.push(text.slice(pos, start));
+    parts.push(
+      <mark key={k} className="bg-primary/25 text-foreground rounded-sm px-0.5">
+        {text.slice(start, end)}
+      </mark>
+    );
+    pos = end;
+  });
+  parts.push(text.slice(pos));
+  return <>{parts}</>;
+};
+
 const formatSessionDate = (session: Session) =>
   (session.message_timestamp
     ? new Date(session.message_timestamp)
@@ -93,11 +124,45 @@ export const SessionList: React.FC<SessionListProps> = ({
   const [query, setQuery] = useState("");
   const { tabs } = useTabContext();
 
-  // Search: every word must appear in the chat's name, first message, date or id
+  // Full-text search inside the chats (backend), run after a short pause in typing
+  const [textHits, setTextHits] = useState<Map<string, ChatSearchHit> | null>(null);
+  const [searchingText, setSearchingText] = useState(false);
+  const [textSearchError, setTextSearchError] = useState<string | null>(null);
+  const searchSeqRef = React.useRef(0);
+  const projectId = sessions[0]?.project_id;
+  const words = React.useMemo(() => searchWords(query), [query]);
+
+  React.useEffect(() => {
+    const seq = ++searchSeqRef.current;
+    setTextSearchError(null);
+    if (!projectId || query.trim().length < 2) {
+      setTextHits(null);
+      setSearchingText(false);
+      return;
+    }
+    setSearchingText(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const hits = await searchChatText(projectId, query);
+        if (seq !== searchSeqRef.current) return; // a newer search started
+        setTextHits(new Map(hits.map(h => [h.session_id, h])));
+      } catch (err) {
+        if (seq !== searchSeqRef.current) return;
+        setTextHits(null);
+        setTextSearchError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (seq === searchSeqRef.current) setSearchingText(false);
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [projectId, query]);
+
+  // Search: a chat shows if every word is in its name, first message, date
+  // or id, or if the full-text search found a message with every word
   const filteredSessions = React.useMemo(() => {
-    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length === 0) return sessions;
     return sessions.filter(session => {
+      if (textHits?.has(session.id)) return true;
       const haystack = [
         session.title,
         session.first_message,
@@ -106,7 +171,7 @@ export const SessionList: React.FC<SessionListProps> = ({
       ].filter(Boolean).join(" ").toLowerCase();
       return words.every(w => haystack.includes(w));
     });
-  }, [sessions, query]);
+  }, [sessions, words, textHits]);
 
   // Delete confirmation state
   const [pendingDelete, setPendingDelete] = useState<Session | null>(null);
@@ -194,10 +259,13 @@ export const SessionList: React.FC<SessionListProps> = ({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Escape") setQuery(""); }}
-          placeholder="Search chats by name or first message"
+          placeholder="Search chats (names and everything said in them)"
           aria-label="Search chats"
-          className="pl-9 pr-9"
+          className="pl-9 pr-16"
         />
+        {searchingText && (
+          <Loader2 className="absolute right-9 top-1/2 -translate-y-1/2 h-3.5 w-3.5 animate-spin text-muted-foreground" />
+        )}
         {query && (
           <button
             type="button"
@@ -211,7 +279,11 @@ export const SessionList: React.FC<SessionListProps> = ({
         )}
       </div>
 
-      {query && filteredSessions.length === 0 && (
+      {textSearchError && (
+        <p className="text-xs text-destructive">Searching inside chats failed: {textSearchError}</p>
+      )}
+
+      {query && filteredSessions.length === 0 && !searchingText && (
         <p className="text-sm text-muted-foreground text-center py-8">
           No chats match "{query}"
         </p>
@@ -237,6 +309,8 @@ export const SessionList: React.FC<SessionListProps> = ({
                   session.todo_data && "bg-primary/5"
                 )}
                 onClick={() => {
+                  // Opened from a text match: the chat opens its find bar on the search
+                  if (textHits?.has(session.id)) requestChatFind(session.id, query);
                   // Emit a special event for Claude Code session navigation
                   const event = new CustomEvent('claude-session-selected', { 
                     detail: { session, projectPath } 
@@ -285,8 +359,15 @@ export const SessionList: React.FC<SessionListProps> = ({
                       </div>
                     </div>
                     
-                    {/* First message preview */}
-                    {session.first_message ? (
+                    {/* Search match in the chat's text, else the first message */}
+                    {textHits?.get(session.id) ? (
+                      <p className="text-caption text-muted-foreground line-clamp-3 mb-2">
+                        <span className="font-medium text-foreground/80">
+                          {textHits.get(session.id)!.role === "user" ? "You: " : "Claude: "}
+                        </span>
+                        <HighlightedSnippet text={textHits.get(session.id)!.snippet} words={words} />
+                      </p>
+                    ) : session.first_message ? (
                       <p className="text-caption text-muted-foreground line-clamp-2 mb-2">
                         {truncateText(getFirstLine(session.first_message), 120)}
                       </p>
@@ -299,9 +380,16 @@ export const SessionList: React.FC<SessionListProps> = ({
                   
                   {/* Metadata footer */}
                   <div className="flex items-center justify-between pt-2 border-t">
-                    <p className="text-caption text-muted-foreground font-mono">
-                      {session.id.slice(-8)}
-                    </p>
+                    {textHits?.get(session.id) ? (
+                      <p className="text-caption text-primary">
+                        {textHits.get(session.id)!.match_count} matching{" "}
+                        {textHits.get(session.id)!.match_count === 1 ? "message" : "messages"}
+                      </p>
+                    ) : (
+                      <p className="text-caption text-muted-foreground font-mono">
+                        {session.id.slice(-8)}
+                      </p>
+                    )}
                     {session.title ? (
                       <p className="text-caption text-muted-foreground">
                         {formatSessionDate(session)}
