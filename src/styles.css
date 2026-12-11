@@ -1045,3 +1045,12 @@ code::-webkit-scrollbar-thumb:hover {
 .image-move-to-input {
   animation: moveToInput 0.8s ease-in-out forwards;
 } 
+
+/* DFO fork (12.10.26): find in chat (Ctrl+F) match highlights */
+::highlight(dfo-find) {
+  background-color: rgb(250 204 21 / 0.35);
+}
+::highlight(dfo-find-current) {
+  background-color: rgb(249 115 22 / 0.85);
+  color: #fff;
+}

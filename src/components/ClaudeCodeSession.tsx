@@ -36,6 +36,15 @@ import type { ClaudeStreamMessage } from "./AgentExecution";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTrackEvent, useComponentMetrics, useWorkflowTracking } from "@/hooks";
 import { SessionPersistenceService } from "@/services/sessionPersistence";
+import { ChatFindBar } from "./claude-code-session/ChatFindBar";
+import {
+  CHAT_FIND_EVENT,
+  matchesAllWords,
+  messageSearchText,
+  searchWords,
+  takePendingFind,
+  wordStartIndexes,
+} from "@/lib/dfoChatSearch";
 
 interface ClaudeCodeSessionProps {
   /**
@@ -425,6 +434,187 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive]);
 
+  // ---------------------------------------------------------------------
+  // DFO fork (12.10.26): find in chat (Ctrl+F). Same matching rules as the
+  // Chats list search (dfoChatSearch.ts): DFO's messages and Claude's reply
+  // text, every word in one message, words matched at word starts.
+  // Matches are highlighted with the CSS Custom Highlight API, so the
+  // rendered markdown is never touched.
+  // ---------------------------------------------------------------------
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findIndex, setFindIndex] = useState(0);
+  const [findFocusKey, setFindFocusKey] = useState(0);
+  const findJumpedRef = useRef(false);
+  const findOpenRef = useRef(false);
+  findOpenRef.current = findOpen;
+  // Row to bring on screen (and how many tries are left to draw it)
+  const pendingJumpRef = useRef<{ row: number; tries: number } | null>(null);
+  const findWords = useMemo(() => searchWords(findQuery), [findQuery]);
+
+  const findMatches = useMemo(() => {
+    if (!findOpen || findWords.length === 0) return [] as number[];
+    const out: number[] = [];
+    renderItems.forEach((item, i) => {
+      if (item.kind === "message" && matchesAllWords(messageSearchText(item.message), findWords)) out.push(i);
+    });
+    return out;
+  }, [findOpen, findWords, renderItems]);
+  const findMatchSet = useMemo(() => new Set(findMatches), [findMatches]);
+  const currentMatchRow = findMatches.length > 0 ? findMatches[Math.min(findIndex, findMatches.length - 1)] : -1;
+
+  const jumpToRow = useCallback((row: number) => {
+    stopPinning();
+    stickToBottomRef.current = false;
+    findJumpedRef.current = true;
+    pendingJumpRef.current = { row, tries: 6 };
+    rowVirtualizer.scrollToIndex(row, { align: "center", behavior: "auto" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rowVirtualizer]);
+
+  const goToMatch = useCallback((k: number) => {
+    if (findMatches.length === 0) return;
+    const n = findMatches.length;
+    const idx = ((k % n) + n) % n; // wraps around both ways
+    setFindIndex(idx);
+    jumpToRow(findMatches[idx]);
+  }, [findMatches, jumpToRow]);
+
+  // New search words: start at the match nearest the part of the chat on
+  // screen (or the first match when the chat was opened from a search)
+  const startFromFirstRef = useRef(false);
+  useEffect(() => {
+    if (!findOpen || findMatches.length === 0) return;
+    let k = 0;
+    if (startFromFirstRef.current) {
+      startFromFirstRef.current = false;
+    } else {
+      const firstVisible = rowVirtualizer.getVirtualItems()[0]?.index ?? 0;
+      const ahead = findMatches.findIndex(r => r >= firstVisible);
+      k = ahead === -1 ? findMatches.length - 1 : ahead;
+    }
+    setFindIndex(k);
+    jumpToRow(findMatches[k]);
+    // Only when the words change, not when new rows stream in
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findOpen, findWords.join(" ")]);
+
+  const openFind = useCallback((query?: string, fromSearch = false) => {
+    if (query !== undefined) setFindQuery(query);
+    startFromFirstRef.current = fromSearch;
+    setFindOpen(true);
+    setFindFocusKey(k => k + 1);
+  }, []);
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    pendingJumpRef.current = null;
+  }, []);
+
+  // Ctrl+F opens the find bar in the chat that's showing
+  useEffect(() => {
+    if (!isActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        openFind();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isActive, openFind]);
+
+  // A search from the Chats list asked this chat to find something
+  const findSessionId = session?.id ?? claudeSessionId;
+  const applyPendingFind = useCallback(() => {
+    if (renderItems.length === 0) return;
+    const q = takePendingFind(findSessionId);
+    if (q) openFind(q, true);
+  }, [renderItems.length, findSessionId, openFind]);
+  useEffect(() => {
+    if (isActive) applyPendingFind();
+  }, [isActive, applyPendingFind]);
+  useEffect(() => {
+    const onFind = (e: Event) => {
+      const id = (e as CustomEvent<{ sessionId: string }>).detail?.sessionId;
+      if (id && id === findSessionId) applyPendingFind();
+    };
+    window.addEventListener(CHAT_FIND_EVENT, onFind);
+    return () => window.removeEventListener(CHAT_FIND_EVENT, onFind);
+  }, [findSessionId, applyPendingFind]);
+
+  // Paint highlights on the rows that are drawn, after every render (the
+  // virtualizer re-renders as you scroll, so new rows get painted too)
+  useEffect(() => {
+    const registry = (globalThis as any).CSS?.highlights as Map<string, unknown> | undefined;
+    const HighlightCtor = (globalThis as any).Highlight;
+    const clear = () => {
+      registry?.delete("dfo-find");
+      registry?.delete("dfo-find-current");
+    };
+    if (!isActive || !findOpen || findWords.length === 0) {
+      if (isActive) clear();
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      const container = parentRef.current;
+      if (!container) return;
+      const others: Range[] = [];
+      const current: Range[] = [];
+      const rows = container.querySelectorAll<HTMLElement>(":scope > div > [data-index]");
+      let currentRowEl: HTMLElement | null = null;
+      rows.forEach(row => {
+        const idx = Number(row.dataset.index);
+        if (!findMatchSet.has(idx)) return;
+        if (idx === currentMatchRow) currentRowEl = row;
+        const bucket = idx === currentMatchRow ? current : others;
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const text = node.nodeValue ?? "";
+          if (!text.trim()) continue;
+          const lower = text.toLowerCase();
+          for (const w of findWords) {
+            for (const i of wordStartIndexes(lower, w)) {
+              const r = document.createRange();
+              r.setStart(node, i);
+              r.setEnd(node, i + w.length);
+              bucket.push(r);
+            }
+          }
+        }
+      });
+      if (registry && HighlightCtor) {
+        registry.set("dfo-find", new HighlightCtor(...others));
+        registry.set("dfo-find-current", new HighlightCtor(...current));
+      }
+
+      // Bring the current match's text on screen once its row is drawn
+      const pending = pendingJumpRef.current;
+      if (pending && pending.row === currentMatchRow) {
+        const rowEl = currentRowEl as HTMLElement | null;
+        if (rowEl) {
+          const target = current[0]?.getBoundingClientRect() ?? rowEl.getBoundingClientRect();
+          const box = container.getBoundingClientRect();
+          container.scrollTop += target.top - box.top - container.clientHeight / 3;
+          pendingJumpRef.current = null;
+        } else if (pending.tries > 0) {
+          pending.tries -= 1;
+          rowVirtualizer.scrollToIndex(pending.row, { align: "center", behavior: "auto" });
+        } else {
+          pendingJumpRef.current = null;
+        }
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
+  // Clear highlights when this chat goes away
+  useEffect(() => () => {
+    const registry = (globalThis as any).CSS?.highlights as Map<string, unknown> | undefined;
+    registry?.delete("dfo-find");
+    registry?.delete("dfo-find-current");
+  }, []);
+
   // Calculate total tokens from messages
   useEffect(() => {
     const tokens = messages.reduce((total, msg) => {
@@ -480,7 +670,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       
       // Scroll to bottom after loading history (re-pins until rows settle)
       setTimeout(() => {
-        if (loadedMessages.length > 0) scrollToBottom();
+        // A find opened from the Chats list already jumped to its match
+        if (loadedMessages.length > 0 && !findJumpedRef.current) scrollToBottom();
       }, 100);
     } catch (err) {
       console.error("Failed to load session history:", err);
@@ -1357,6 +1548,19 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   }, []);
 
   const messagesList = (
+    <div className="relative flex-1 min-h-0 flex flex-col">
+    {findOpen && (
+      <ChatFindBar
+        query={findQuery}
+        onQueryChange={setFindQuery}
+        matchCount={findMatches.length}
+        currentIndex={Math.min(findIndex, Math.max(findMatches.length - 1, 0))}
+        onNext={() => goToMatch(findIndex + 1)}
+        onPrev={() => goToMatch(findIndex - 1)}
+        onClose={closeFind}
+        focusKey={findFocusKey}
+      />
+    )}
     <div
       ref={parentRef}
       data-dfo-chat-scroll
@@ -1450,6 +1654,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           {error}
         </motion.div>
       )}
+    </div>
     </div>
   );
 
