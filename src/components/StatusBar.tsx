@@ -7,7 +7,18 @@ import { useHud } from "@/lib/hud";
 
 /** Used only when the stream has never reported a context window. */
 const FALLBACK_CONTEXT_WINDOW = 200_000;
-/** Above this share of the window the bar turns amber. */
+/**
+ * DFO fork (12.14.26): the bar measures distance to AUTO-COMPACTION, not to the full
+ * window. Claude Code compacts long before a 1M window fills: DFO's sessions compacted
+ * at 306k-384k, and Claude Code's own terminal percentage implies a ~400k line
+ * (254.5k tokens read as 64%). The line is inferred, not published, hence the "~".
+ * For smaller windows the line is estimated at 80% of the window.
+ */
+const COMPACT_LINE_1M = 400_000;
+function compactLine(window: number): number {
+  return window >= 1_000_000 ? COMPACT_LINE_1M : Math.round(window * 0.8);
+}
+/** Above this share of the compaction line the bar turns amber (75% of ~400k = 300k). */
 const WARN_PERCENT = 75;
 const WINDOW_CACHE_KEY = "opcode.contextWindows";
 // DFO fork: the context bar is wider by default and can be resized with a drag handle.
@@ -487,7 +498,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const contextWindow = reported?.size ?? cachedWindow ?? FALLBACK_CONTEXT_WINDOW;
   const isEstimate = !reported && cachedWindow === null;
 
-  const percent = used !== null ? Math.min(100, (used / contextWindow) * 100) : 0;
+  const compactAt = compactLine(contextWindow);
+  const percent = used !== null ? Math.min(100, (used / compactAt) * 100) : 0;
   const percentLabel = used === null ? "0%" : percent < 1 && used > 0 ? "<1%" : `${Math.round(percent)}%`;
   const warn = percent > WARN_PERCENT;
 
@@ -506,7 +518,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const contextTooltip = [
     used === null
       ? "No usage reported yet"
-      : `${used.toLocaleString()} of ${contextWindow.toLocaleString()} tokens in context`,
+      : `${used.toLocaleString()} tokens in context. 100% = auto-compaction, around ${compactAt.toLocaleString()} tokens (inferred). Full window: ${contextWindow.toLocaleString()}`,
     reported
       ? "Window reported by Claude Code"
       : isEstimate
@@ -568,7 +580,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           </div>
           <span className="font-mono text-xs">{percentLabel}</span>
           <span className="opacity-70 whitespace-nowrap">
-            of {formatTokens(contextWindow)}
+            to compact · {used !== null ? formatTokens(used) : "0"} of ~{formatTokens(compactAt)}
             {isEstimate ? " (est.)" : ""}
           </span>
         </div>
