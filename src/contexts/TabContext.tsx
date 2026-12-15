@@ -266,6 +266,20 @@ export const TabProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // DFO fork: smart launch. If a saved chat was the active tab at close,
       // reopen it (Back goes to the chat list). Otherwise open the chat list,
       // with the last chat one Forward click away.
+      // DFO fork (12.14.26): no Projects tab at launch when any other tab is open.
+      // DFO reaches the chat list from the sidebar; Back still works because it
+      // turns the current tab into the chat list on its own. A pinned Projects tab stays.
+      const keptTabs = restoredTabs
+        .filter(tab => tab.type !== 'projects' || tab.pinned)
+        .map((tab, index) => ({ ...tab, order: index }));
+      if (keptTabs.some(tab => tab.type !== 'projects')) {
+        setTabs(keptTabs);
+        const startTab = keptTabs.find(tab => tab.id === savedActiveTabId) ?? keptTabs[0];
+        setActiveTabId(startTab.id);
+        setNav({ entries: [toNavEntry(startTab)], index: 0 });
+        return;
+      }
+
       let home = restoredTabs.find(tab => tab.type === 'projects');
       let startTabs = restoredTabs;
       if (home) {
