@@ -27,15 +27,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onMCPClick,
   onInfoClick,
 }) => {
-  const items: { label: string; icon: React.ElementType; onClick: () => void; tab?: string }[] = [
+  // DFO fork (12.14.26): Usage Dashboard and CLAUDE.md hidden. The dashboard's numbers
+  // didn't match DFO's real usage (the status bar plan meters cover it); the CLAUDE.md
+  // tab edits the global ~\.claude\CLAUDE.md, which loads in every session.
+  // To bring one back, delete its `hidden: true`.
+  const items: { label: string; icon: React.ElementType; onClick: () => void; tab?: string; hidden?: boolean }[] = ([
     { label: 'Chats', icon: MessagesSquare, onClick: onChatsClick, tab: 'projects' },
     { label: 'Agents', icon: Bot, onClick: onAgentsClick, tab: 'agents' },
-    { label: 'Usage Dashboard', icon: BarChart3, onClick: onUsageClick, tab: 'usage' },
+    { label: 'Usage Dashboard', icon: BarChart3, onClick: onUsageClick, tab: 'usage', hidden: true },
     { label: 'Settings', icon: Settings, onClick: onSettingsClick, tab: 'settings' },
-    { label: 'CLAUDE.md', icon: FileText, onClick: onClaudeClick, tab: 'claude-md' },
+    { label: 'CLAUDE.md', icon: FileText, onClick: onClaudeClick, tab: 'claude-md', hidden: true },
     { label: 'MCP Servers', icon: Network, onClick: onMCPClick, tab: 'mcp' },
     { label: 'About', icon: Info, onClick: onInfoClick },
-  ];
+  ] as { label: string; icon: React.ElementType; onClick: () => void; tab?: string; hidden?: boolean }[]).filter(item => !item.hidden);
 
   return (
     <nav
