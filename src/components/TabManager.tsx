@@ -78,7 +78,8 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, onCo
           ? "bg-card text-card-foreground border-border before:bg-primary z-10"
           : "bg-transparent text-muted-foreground border-border/30 hover:bg-muted/40 hover:text-foreground before:bg-transparent",
         isDragging && "bg-card border-primary/50 shadow-sm z-50",
-        "min-w-[120px] max-w-[220px] px-3",
+        // DFO fork (12.14.26): pinned tabs shrink to a third of the max width; the name truncates
+        tab.pinned ? "w-[73px] px-2" : "min-w-[120px] max-w-[220px] px-3",
         isActive ? "h-7 -mb-px" : "h-[27px]"
       )}
       data-hud="tab"
