@@ -118,7 +118,7 @@ const describeErrorSubtype = (subtype?: string): string => {
 /**
  * Small copy button for an assistant reply. Copies the markdown source.
  */
-const CopyReplyButton: React.FC<{ text: string }> = ({ text }) => {
+const CopyReplyButton: React.FC<{ text: string; label?: string }> = ({ text, label = "Copy reply" }) => {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | undefined>(undefined);
 
@@ -155,8 +155,8 @@ const CopyReplyButton: React.FC<{ text: string }> = ({ text }) => {
     <button
       type="button"
       onClick={handleCopy}
-      title={copied ? "Copied" : "Copy reply"}
-      aria-label={copied ? "Copied" : "Copy reply"}
+      title={copied ? "Copied" : label}
+      aria-label={copied ? "Copied" : label}
       className={cn(
         "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         copied ? "opacity-100" : "opacity-0 group-hover/reply:opacity-100"
@@ -573,6 +573,29 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
       
       let renderedSomething = false;
 
+      // DFO fork: the text DFO typed, for the hover Copy button. Slash
+      // commands copy back as "/name args"; tool results copy nothing.
+      const userCopyText = (() => {
+        const asText = (c: any) =>
+          typeof c === 'string' ? c : c && typeof c === 'object' && 'text' in c ? (typeof c.text === 'string' ? c.text : c.text?.text || '') : '';
+        if (Array.isArray(msg.content)) {
+          return msg.content
+            .filter((c: any) => c?.type === 'text')
+            .map(asText)
+            .join('\n\n')
+            .trim();
+        }
+        const str = typeof msg.content === 'string' ? msg.content : msg.content ? String(msg.content) : '';
+        const cmd = str.match(/<command-name>(.+?)<\/command-name>[\s\S]*?<command-args>([\s\S]*?)<\/command-args>/);
+        if (cmd) {
+          const name = cmd[1].trim();
+          const args = cmd[2].trim();
+          return `${name.startsWith('/') ? name : '/' + name}${args ? ' ' + args : ''}`;
+        }
+        if (/<local-command-stdout>/.test(str)) return '';
+        return str.trim();
+      })();
+
       const userBody = (
               <div className="flex-1 space-y-2 min-w-0">
                 {/* Handle content that is a simple string (e.g. from user commands) */}
@@ -880,12 +903,17 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
       }
 
       return (
-        <Card className={cn("border-muted-foreground/20 bg-muted/20 dfo-bubble", className)}>
+        <Card className={cn("group/reply border-muted-foreground/20 bg-muted/20 dfo-bubble", className)}>
           <CardContent className="p-4">
             <div className="flex items-start gap-3">
               <User className="h-5 w-5 text-muted-foreground mt-0.5" />
               {userBody}
             </div>
+            {userCopyText && (
+              <div className="flex justify-end -mb-2 -mr-2">
+                <CopyReplyButton text={userCopyText} label="Copy message" />
+              </div>
+            )}
           </CardContent>
         </Card>
       );
