@@ -7,7 +7,9 @@ import { cn } from "@/lib/utils";
  * DFO fork: select text in the chat (yours or Claude's) and a comic-style speech
  * bubble pops up next to it. Type a reply and press Enter: the selection goes
  * into the prompt as a "> quote" with the reply under it. Nothing is sent, so
- * several quotes can be stacked before sending. Esc or clicking away closes it.
+ * several quotes can be stacked before sending. Esc or the X discards it.
+ * Accidental closes (click away, scroll, resize, a new selection) never lose a
+ * draft: if the reply box has text, quote + draft go into the prompt box.
  */
 
 interface QuoteReplyBubbleProps {
@@ -33,11 +35,28 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
   const [reply, setReply] = useState("");
   const bubbleRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Mirrors for the document listeners, which outlive a single render
+  const bubbleNow = useRef<BubbleState | null>(null);
+  const replyNow = useRef("");
+  bubbleNow.current = bubble;
+  replyNow.current = reply;
+  const submitNow = useRef(onSubmit);
+  submitNow.current = onSubmit;
 
+  /** Deliberate close (X, Esc, after Enter): drop the draft */
   const close = useCallback(() => {
     setBubble(null);
     setReply("");
   }, []);
+
+  /** Accidental close: keep a typed draft by moving it into the prompt box */
+  const dismiss = useCallback(() => {
+    const b = bubbleNow.current;
+    const draft = replyNow.current.trim();
+    if (b && draft) submitNow.current(b.quote, draft);
+    replyNow.current = "";
+    close();
+  }, [close]);
 
   // Show the bubble when a mouse selection ends inside the chat
   useEffect(() => {
@@ -60,6 +79,11 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
         if (host?.closest("input, textarea, [contenteditable='true']")) return;
         const rect = range.getBoundingClientRect();
         if (rect.width === 0 && rect.height === 0) return;
+        // A new selection replaces the bubble; save the old draft first
+        if (bubbleNow.current && replyNow.current.trim()) {
+          submitNow.current(bubbleNow.current.quote, replyNow.current.trim());
+        }
+        replyNow.current = "";
         setBubble({ quote: text, top: rect.top, bottom: rect.bottom, centerX: rect.left + rect.width / 2 });
         setReply("");
       }, 0);
@@ -73,7 +97,7 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
     if (!bubble) return;
     const onDown = (e: MouseEvent) => {
       if (e.button !== 0) return;
-      if (!bubbleRef.current?.contains(e.target as Node)) close();
+      if (!bubbleRef.current?.contains(e.target as Node)) dismiss();
     };
     // Don't steal focus (that broke Ctrl+C). Ctrl+C copies the selection as
     // normal; typing any plain character jumps into the reply box; Esc closes.
@@ -86,15 +110,15 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
     document.addEventListener("keydown", onKey, true);
     const container = containerRef.current;
     document.addEventListener("mousedown", onDown);
-    container?.addEventListener("scroll", close, { passive: true });
-    window.addEventListener("resize", close);
+    container?.addEventListener("scroll", dismiss, { passive: true });
+    window.addEventListener("resize", dismiss);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey, true);
-      container?.removeEventListener("scroll", close);
-      window.removeEventListener("resize", close);
+      container?.removeEventListener("scroll", dismiss);
+      window.removeEventListener("resize", dismiss);
     };
-  }, [bubble, close, containerRef]);
+  }, [bubble, close, dismiss, containerRef]);
 
   if (!bubble) return null;
 
