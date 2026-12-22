@@ -72,6 +72,10 @@ pub struct Session {
     /// Chat title: latest renamed (custom) title, else the AI title (DFO fork)
     #[serde(default)]
     pub title: Option<String>,
+    /// Unix timestamp of the last write to the chat file, i.e. the latest
+    /// message or reply (DFO fork). The Chats list sorts by this.
+    #[serde(default)]
+    pub last_activity: u64,
 }
 
 /// Represents a message entry in the JSONL file
@@ -843,6 +847,14 @@ fn get_project_sessions_blocking(project_id: String) -> Result<Vec<Session>, Str
                     .unwrap_or_default()
                     .as_secs();
 
+                // Last write to the file = latest message or reply
+                let last_activity = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(created_at);
+
                 // Extract first user message and timestamp
                 let (first_message, message_timestamp) = extract_first_user_message(&path);
 
@@ -865,13 +877,18 @@ fn get_project_sessions_blocking(project_id: String) -> Result<Vec<Session>, Str
                     first_message,
                     message_timestamp,
                     title: super::dfo_sessions::read_session_title(&path),
+                    last_activity,
                 });
             }
         }
     }
 
-    // Sort sessions by creation time (newest first)
-    sessions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    // Sort sessions by last activity (most recent message first), DFO fork
+    sessions.sort_by(|a, b| {
+        b.last_activity
+            .cmp(&a.last_activity)
+            .then(b.created_at.cmp(&a.created_at))
+    });
 
     log::info!(
         "Found {} sessions for project {}",

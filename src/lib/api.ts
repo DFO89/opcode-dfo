@@ -53,6 +53,8 @@ export interface Session {
   message_timestamp?: string;
   /** Chat title: latest renamed (custom) title, else the AI title (DFO fork) */
   title?: string | null;
+  /** Unix timestamp of the latest message or reply; Chats list sorts by it (DFO fork) */
+  last_activity?: number;
 }
 
 /**
