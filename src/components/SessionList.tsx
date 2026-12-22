@@ -101,6 +101,42 @@ const formatSessionDate = (session: Session) =>
     year: 'numeric'
   });
 
+// Chat ID chip (DFO fork): shows the last 8 characters, click copies the
+// full session ID without opening the chat
+const CopySessionIdButton: React.FC<{ id: string }> = ({ id }) => {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={async (e) => {
+        e.stopPropagation();
+        try {
+          await navigator.clipboard.writeText(id);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        } catch {
+          /* clipboard unavailable */
+        }
+      }}
+      className="-ml-1 px-1 rounded text-caption font-mono text-muted-foreground hover:bg-primary/10 hover:text-primary transition-colors"
+      title={`Copy chat ID: ${id}`}
+      aria-label="Copy chat ID"
+    >
+      {copied ? "Copied" : id.slice(-8)}
+    </button>
+  );
+};
+
+// Date of the latest message or reply (DFO fork); the list is sorted by it
+const formatLastActive = (session: Session) =>
+  session.last_activity
+    ? new Date(session.last_activity * 1000).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric'
+      })
+    : formatSessionDate(session);
+
 /**
  * SessionList component - Displays paginated sessions for a specific project
  * 
@@ -167,6 +203,7 @@ export const SessionList: React.FC<SessionListProps> = ({
         session.title,
         session.first_message,
         formatSessionDate(session),
+        formatLastActive(session),
         session.id,
       ].filter(Boolean).join(" ").toLowerCase();
       return words.every(w => haystack.includes(w));
@@ -386,13 +423,14 @@ export const SessionList: React.FC<SessionListProps> = ({
                         {textHits.get(session.id)!.match_count === 1 ? "message" : "messages"}
                       </p>
                     ) : (
-                      <p className="text-caption text-muted-foreground font-mono">
-                        {session.id.slice(-8)}
-                      </p>
+                      <CopySessionIdButton id={session.id} />
                     )}
                     {session.title ? (
-                      <p className="text-caption text-muted-foreground">
-                        {formatSessionDate(session)}
+                      <p
+                        className="text-caption text-muted-foreground"
+                        title={`Started ${formatSessionDate(session)}`}
+                      >
+                        {formatLastActive(session)}
                       </p>
                     ) : session.todo_data ? (
                       <MessageSquare className="h-3 w-3 text-primary" />
