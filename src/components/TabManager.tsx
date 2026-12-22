@@ -84,6 +84,8 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, onCo
       )}
       data-hud="tab"
       data-active={isActive ? "true" : undefined}
+      // DFO fork (12.22.26): hover shows the full chat name (pinned tabs cut it off)
+      title={tab.title}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onClick={() => onClick(tab.id)}
@@ -124,7 +126,7 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, onCo
       {tab.pinned ? (
         <span
           className="flex-shrink-0 w-4 h-4 flex items-center justify-center text-primary"
-          title="Pinned (right-click to unpin)"
+          title={`${tab.title} (pinned, right-click to unpin)`}
         >
           <Pin className="w-3 h-3" />
         </span>
