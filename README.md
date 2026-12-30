@@ -1,3 +1,53 @@
+# opcode-dfo
+
+> [!IMPORTANT]
+> **This is an unofficial personal fork of [getAsterisk/opcode](https://github.com/getAsterisk/opcode).** It is not the official Opcode, it is not supported by the original authors, and it is not affiliated with or endorsed by Anthropic. All credit for the original app goes to the Opcode authors and contributors. This fork keeps their AGPL-3.0 license and copyright. The original README is kept below, unchanged.
+
+## What this fork is
+
+A personal copy of Opcode tuned for one person's daily workflow with Claude Code on **Windows**. The work lives on the `dfo-fork` branch. Expect rough edges. It is shared as-is because the license asks forks to share their changes, and in case something here is useful to you.
+
+## What is different from upstream
+
+**Chats**
+- Chat list sorts by last activity, with a search bar. Full-text search across chat contents.
+- Chats get an automatic name after the first reply. Renames made in the terminal show up in the app.
+- Delete a chat from inside the app (always behind a confirm step).
+- Click a chat's ID to copy the full session ID.
+- Ctrl+F finds text inside an open chat.
+
+**Writing and reading**
+- Copy buttons on your own messages, on replies and on code blocks. Code blocks wrap long lines.
+- Highlight any text to quote it into your next prompt. A half-typed reply is kept if the bubble closes by accident.
+- Paste a screenshot and it is attached as a file. A paperclip button attaches files.
+- Lists show bullets and numbers. Links open in your default browser.
+- Many fixes for scroll position and for two chats running at once.
+
+**Tabs and navigation**
+- Back and Forward buttons, pinned tabs, a sidebar, and the app reopens where you left off.
+
+**Look and feel**
+- Theme settings: saved custom themes, presets, separate fonts and colors for your prompt, your messages and replies, chat width and spacing.
+- An optional retro "HUD mode" theme.
+- Status bar with the model, context use measured against where auto-compaction starts, and plan usage meters.
+
+**Voice (optional, needs local setup)**
+- Read replies aloud with local Piper voices, with a speed slider and a voice picker. This depends on helper scripts that only exist on the author's machine, so treat it as an example, not something that works out of the box.
+
+**Behavior**
+- Defaults to Opus, opens on one default project folder, and shows real error messages instead of a generic "WebSocket connection failed."
+- Windows fixes: no console windows flashing up, and Claude is launched directly instead of through the `.cmd` shim.
+
+## Notes
+
+- Built and tested only on Windows 11. Some paths and the default project folder are specific to the author's setup.
+- Several changes were written with the help of an AI coding assistant and are tested by daily use, not by a test suite.
+- The app launches Claude Code with `--dangerously-skip-permissions`, as upstream does. Understand what that means before you run it.
+- Unsigned self-built executables can be flagged by antivirus. This one was, once, as a false positive.
+- Bug reports for this fork go here. Please do not send them to the upstream project.
+
+---
+
 
 <div align="center">
   <img src="src-tauri/icons/icon.png" alt="opcode Logo" width="120" height="120">
