@@ -270,19 +270,18 @@ html {
   --dfo-chat-zoom: 1; /* chat text size / 16, set by ThemeContext */
   --dfo-chat-max-width: 1152px; /* matches the old max-w-6xl chat column */
   --dfo-message-gap: 16px;
-  /* The theme's own primary, captured here so a Codex chat can turn it green */
-  --dfo-src-primary: var(--color-primary);
 }
 
-/* DFO fork (12.30.26): Codex chats. Same accent, text and glow as Claude
-   chats, with the hue turned green (lightness and strength unchanged).
-   ThemeContext sets the -codex variables from the Appearance settings. */
+/* DFO fork (12.30.26): Codex chats get their own color profile (Appearance >
+   Codex chat colors). ThemeContext works out every -codex value: a color DFO
+   picked, else the Claude color with its hue turned green, else (unset) the
+   theme default. */
 .dfo-engine-codex {
-  --color-primary: oklch(from var(--dfo-src-primary) l c 150);
+  --color-primary: var(--dfo-codex-primary);
   --dfo-bubble-shadow: var(--dfo-bubble-shadow-codex, none);
-}
-.dfo-engine-codex .dfo-user-text {
-  color: var(--dfo-user-text-codex, var(--dfo-user-text, inherit));
+  --dfo-user-text: var(--dfo-user-text-codex);
+  --dfo-assistant-text: var(--dfo-assistant-text-codex);
+  --dfo-prompt-text: var(--dfo-prompt-text-codex);
 }
 
 /* The app chrome stays at a fixed size. Chat text size only scales the chat

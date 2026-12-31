@@ -247,6 +247,51 @@ const ConversationRow: React.FC<{
   );
 };
 
+/** DFO fork (12.30.26): one color of the Codex chat profile. Empty = automatic. */
+const CodexColorRow: React.FC<{
+  id: string;
+  label: string;
+  hint: string;
+  color: string;
+  autoLabel: string;
+  onColor: (v: string) => void;
+}> = ({ id, label, hint, color, autoLabel, onColor }) => {
+  const [hexDraft, setHexDraft] = useState(color);
+  useEffect(() => setHexDraft(color), [color]);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
+      <div className="min-w-0">
+        <Label htmlFor={`codex-${id}`}>{label}</Label>
+        <p className="text-caption text-muted-foreground mt-0.5">{hint}</p>
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          type="color"
+          aria-label={`Codex ${label}`}
+          value={color || "#34c77b"}
+          onChange={(e) => onColor(e.target.value)}
+          className="h-9 w-10 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+        />
+        <Input
+          id={`codex-${id}`}
+          value={hexDraft}
+          placeholder={autoLabel}
+          spellCheck={false}
+          onChange={(e) => {
+            setHexDraft(e.target.value);
+            if (isHexColor(e.target.value)) onColor(e.target.value);
+          }}
+          onBlur={() => setHexDraft(color)}
+          className="h-9 w-40 font-mono text-xs"
+        />
+        <Button variant="ghost" size="sm" disabled={!color} onClick={() => onColor("")} title={autoLabel}>
+          Auto
+        </Button>
+      </div>
+    </div>
+  );
+};
+
 const SliderRow: React.FC<{
   label: string;
   hint?: string;
@@ -762,6 +807,49 @@ export const AppearancePanel: React.FC = () => {
           sample="This is what Claude's replies look like."
           onFont={(v) => setAppearance({ assistantFontFamily: v })}
           onColor={(v) => setAppearance({ assistantTextColor: v })}
+        />
+      </Card>
+
+      {/* DFO fork (12.30.26): Codex chats get their own color profile */}
+      <Card className="p-6 space-y-4">
+        <div>
+          <h3 className="text-heading-4">Codex chat colors</h3>
+          <p className="text-caption text-muted-foreground mt-1">
+            Colors for chats that Codex runs. Claude chats use the theme and Conversation text above.
+            Auto turns the Claude accent and your message color green, and keeps the rest the same as Claude chats.
+          </p>
+        </div>
+        <CodexColorRow
+          id="accent"
+          label="Accent and glow"
+          hint="Reply box tint, the glow around messages, buttons"
+          color={appearance.codexAccentColor}
+          autoLabel="Auto: theme accent, green"
+          onColor={(v) => setAppearance({ codexAccentColor: v })}
+        />
+        <CodexColorRow
+          id="user"
+          label="Your sent messages"
+          hint="Your messages in a Codex chat"
+          color={appearance.codexUserTextColor}
+          autoLabel={appearance.userTextColor ? "Auto: your color, green" : "Auto: theme default"}
+          onColor={(v) => setAppearance({ codexUserTextColor: v })}
+        />
+        <CodexColorRow
+          id="assistant"
+          label="Codex's replies"
+          hint="Everything Codex writes back"
+          color={appearance.codexAssistantTextColor}
+          autoLabel="Auto: same as Claude's replies"
+          onColor={(v) => setAppearance({ codexAssistantTextColor: v })}
+        />
+        <CodexColorRow
+          id="prompt"
+          label="Prompt box"
+          hint="The text while you type in a Codex chat"
+          color={appearance.codexPromptTextColor}
+          autoLabel="Auto: same as Claude chats"
+          onColor={(v) => setAppearance({ codexPromptTextColor: v })}
         />
       </Card>
 
