@@ -373,6 +373,31 @@ pub async fn engines_test(app: AppHandle, id: String) -> Result<Value, String> {
     }
 }
 
+/// Run the shared Bastion check on an approval card, with the vault paths
+/// from the settings. No notes vault path = refuse (fail closed).
+pub fn guard_card_for(app: &AppHandle, card: &Value, cwd: &str) -> super::dfo_guard::CardGuard {
+    let cfg = load_config(app);
+    let Some(notes) = notes_vault_path_of(&cfg) else {
+        return super::dfo_guard::CardGuard::Refuse("Opcode doesn't know where the notes vault is".into());
+    };
+    let work = vault_path_of(&cfg);
+    let roots = super::dfo_guard::Roots {
+        notes_vault: &notes,
+        work_vault: work.as_deref(),
+        project: Some(std::path::Path::new(cwd)),
+    };
+    super::dfo_guard::guard_card(card, &roots, cwd)
+}
+
+/// Back up notes-vault files into the work vault. Err on the first failure.
+pub fn backup_all(app: &AppHandle, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let cfg = load_config(app);
+    let notes = notes_vault_path_of(&cfg).ok_or("no notes vault path")?;
+    let work = vault_path_of(&cfg);
+    let roots = super::dfo_guard::Roots { notes_vault: &notes, work_vault: work.as_deref(), project: None };
+    files.iter().map(|f| super::dfo_guard::backup(&roots, f)).collect()
+}
+
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ import { Check, FilePen, ShieldQuestion, SquareTerminal, X } from "lucide-react"
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
+import { apiCall } from "@/lib/apiAdapter";
 import type { ClaudeStreamMessage } from "../AgentExecution";
 
 /**
@@ -14,6 +15,10 @@ import type { ClaudeStreamMessage } from "../AgentExecution";
  *   { type: "codex_approval", request_id, thread_id, kind: "commandExecution",
  *     command, cwd, reason }
  * A later { type: "codex_approval_resolved", request_id, decision } closes it.
+ *
+ * DFO fork (12.31.26): the same card serves ACP agents (`acp: true`,
+ * `agent_name`, `chat_id`), answered through `engine_answer`. A `guard_note`
+ * is Opcode's warning for a notes-vault functionality file.
  */
 
 const KIND_LABEL: Record<string, string> = {
@@ -68,7 +73,11 @@ export const CodexApprovalCard: React.FC<{
     setSending(d);
     setError(null);
     try {
-      await api.codexAnswerApproval(m.thread_id, m.request_id, d);
+      if (m.acp) {
+        await apiCall("engine_answer", { chatId: m.chat_id, requestId: m.request_id, decision: d });
+      } else {
+        await api.codexAnswerApproval(m.thread_id, m.request_id, d);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setSending(null);
@@ -76,14 +85,17 @@ export const CodexApprovalCard: React.FC<{
   };
 
   const isFile = m.kind === "fileChange";
+  const who: string = typeof m.agent_name === "string" && m.agent_name ? m.agent_name : "Codex";
   const changes: Array<{ path: string; kind: string; diff: string }> = Array.isArray(m.changes)
     ? m.changes
     : [];
   const title = isFile
     ? changes.length === 1
-      ? `Codex wants to ${(KIND_LABEL[changes[0].kind] || "Edit").toLowerCase()} a file`
-      : `Codex wants to change ${changes.length} files`
-    : "Codex wants to run a command";
+      ? `${who} wants to ${(KIND_LABEL[changes[0].kind] || "Edit").toLowerCase()} a file`
+      : `${who} wants to change ${changes.length} files`
+    : m.kind === "toolCall"
+      ? `${who} wants to use a tool`
+      : `${who} wants to run a command`;
 
   return (
     <div
@@ -105,7 +117,7 @@ export const CodexApprovalCard: React.FC<{
       {isFile && changes.length === 0 && (
         <div className="text-xs text-muted-foreground flex items-center gap-1.5">
           <ShieldQuestion className="h-3.5 w-3.5" />
-          Codex didn't say which file. Saying no is the safe answer.
+          {who} didn't say which file. Saying no is the safe answer.
         </div>
       )}
 
@@ -129,6 +141,12 @@ export const CodexApprovalCard: React.FC<{
               In <code className="font-mono break-all">{m.cwd}</code>
             </div>
           )}
+        </div>
+      )}
+
+      {typeof m.guard_note === "string" && m.guard_note && (
+        <div className="text-xs rounded-md border border-red-500/50 bg-red-500/10 p-2 text-red-700 dark:text-red-300">
+          {m.guard_note}
         </div>
       )}
 

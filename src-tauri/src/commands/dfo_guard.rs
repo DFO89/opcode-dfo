@@ -239,6 +239,121 @@ pub fn refusal(reason: &str) -> String {
     )
 }
 
+
+// ---------------------------------------------------------------------------
+// Approval cards (Codex now, ACP agents too): check before DFO sees the card
+// ---------------------------------------------------------------------------
+
+use serde_json::Value;
+
+#[derive(Debug)]
+pub enum CardGuard {
+    /// Refused without asking DFO (the reason goes in the chat)
+    Refuse(String),
+    /// Show the card (maybe with a warning note added); back these files up
+    /// before the change is let through
+    Show { card: Value, backups: Vec<PathBuf> },
+}
+
+fn added_text(diff: &str) -> String {
+    diff.lines()
+        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+        .map(|l| &l[1..])
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn absolute(p: &str, cwd: &str) -> PathBuf {
+    let path = PathBuf::from(p);
+    if path.is_absolute() {
+        path
+    } else {
+        Path::new(cwd).join(path)
+    }
+}
+
+/// Does `text` name the notes vault (its folder name, any case)?
+pub fn mentions_notes_vault(roots: &Roots, text: &str) -> bool {
+    let name = roots
+        .notes_vault
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    !name.is_empty() && text.replace('\\', "/").to_lowercase().contains(&name)
+}
+
+/// Check an approval card. `card` has `kind` "fileChange" (`changes:
+/// [{path, kind: add|update|delete, diff}]`, optional `grant_root`) or
+/// "commandExecution" (`command`, `cwd`). Anything else is refused.
+pub fn guard_card(card: &Value, roots: &Roots, cwd: &str) -> CardGuard {
+    let kind = card.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    match kind {
+        "fileChange" => {
+            // A request to make a whole folder writable
+            if let Some(root) = card.get("grant_root").and_then(|g| g.as_str()).filter(|g| !g.is_empty()) {
+                let g = norm(&resolve(&absolute(root, cwd)).unwrap_or_else(|_| PathBuf::from(root)));
+                let n = canon_root(roots.notes_vault);
+                if rel_parts(&g, &n).is_some() || rel_parts(&n, &g).is_some() {
+                    return CardGuard::Refuse("it asked for write access to a folder that holds the notes vault".into());
+                }
+            }
+            let changes = card.get("changes").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+            let mut notes = Vec::new();
+            let mut backups = Vec::new();
+            for c in &changes {
+                let p = c.get("path").and_then(|x| x.as_str()).unwrap_or("");
+                if p.is_empty() {
+                    if mentions_notes_vault(roots, &c.to_string()) {
+                        return CardGuard::Refuse("a change with no file path mentions the notes vault".into());
+                    }
+                    continue;
+                }
+                let op = match c.get("kind").and_then(|k| k.as_str()).unwrap_or("update") {
+                    "delete" => WriteOp::Delete,
+                    _ => WriteOp::Write,
+                };
+                let diff = c.get("diff").and_then(|d| d.as_str()).unwrap_or("");
+                let path = absolute(p, cwd);
+                match check_write(roots, &path, Some(&added_text(diff)), op) {
+                    Verdict::Block(r) => return CardGuard::Refuse(format!("{} ({})", r, p)),
+                    Verdict::Ask { reason, backup } => {
+                        if mentions_notes_vault(roots, &path.to_string_lossy()) || backup {
+                            notes.push(format!("{}: {}", p, reason));
+                        }
+                        if backup {
+                            backups.push(path);
+                        }
+                    }
+                    Verdict::Allow => {}
+                }
+            }
+            let mut out = card.clone();
+            if !notes.is_empty() {
+                out["guard_note"] = Value::String(format!(
+                    "Notes vault: {}. If you say yes, Opcode backs the file up to the work vault first.",
+                    notes.join("; ")
+                ));
+            }
+            CardGuard::Show { card: out, backups }
+        }
+        "commandExecution" => {
+            let cmd = card.get("command").and_then(|c| c.as_str()).unwrap_or("");
+            let ccwd = card.get("cwd").and_then(|c| c.as_str()).unwrap_or("");
+            let in_notes = !ccwd.is_empty()
+                && rel_parts(&norm(&absolute(ccwd, cwd)), &canon_root(roots.notes_vault)).is_some();
+            if mentions_notes_vault(roots, cmd) || in_notes {
+                return CardGuard::Refuse(
+                    "a command that needs approval and touches the notes vault could write there. Read-only \
+                     commands there don't need approval"
+                        .into(),
+                );
+            }
+            CardGuard::Show { card: card.clone(), backups: vec![] }
+        }
+        _ => CardGuard::Refuse("Opcode couldn't read this request".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +478,79 @@ mod tests {
         // no work vault = no backup = no write
         let r2 = Roots { notes_vault: &f.notes, work_vault: None, project: None };
         assert!(backup(&r2, &f.notes.join("Command Center.md")).is_err());
+    }
+
+    #[test]
+    fn cards_are_checked_before_dfo_sees_them() {
+        use serde_json::json;
+        let f = fake();
+        let r = roots(&f);
+        let cwd = f.project.to_string_lossy().to_string();
+        let card = |path: &std::path::Path, kind: &str, diff: &str| json!({
+            "type": "codex_approval", "kind": "fileChange",
+            "changes": [{ "path": path.to_string_lossy(), "kind": kind, "diff": diff }]
+        });
+        // content: refused, DFO never sees a card
+        assert!(matches!(guard_card(&card(&f.notes.join("3 - Primary Notes/Journal.md"), "update", "+x"), &r, &cwd), CardGuard::Refuse(_)));
+        // delete in the notes vault: refused
+        assert!(matches!(guard_card(&card(&f.notes.join("Command Center.md"), "delete", ""), &r, &cwd), CardGuard::Refuse(_)));
+        // functionality: shown with a note, backup queued for an existing file
+        match guard_card(&card(&f.notes.join("Command Center.md"), "update", "-a\n+b"), &r, &cwd) {
+            CardGuard::Show { card, backups } => {
+                assert!(card["guard_note"].as_str().unwrap().contains("backs the file up"));
+                assert_eq!(backups.len(), 1);
+            }
+            other => panic!("expected Show, got {:?}", other),
+        }
+        // new dashboard note: the added text decides
+        assert!(matches!(guard_card(&card(&f.notes.join("x/Sleep Tracker.md"), "add", "+```dataview\n+x"), &r, &cwd), CardGuard::Show { .. }));
+        assert!(matches!(guard_card(&card(&f.notes.join("x/Sleep Tracker.md"), "add", "+plain"), &r, &cwd), CardGuard::Refuse(_)));
+        // ordinary file elsewhere: shown as is
+        match guard_card(&card(&f._dir.path().join("Documents/a.txt"), "add", "+hi"), &r, &cwd) {
+            CardGuard::Show { card, backups } => {
+                assert!(card.get("guard_note").is_none());
+                assert!(backups.is_empty());
+            }
+            other => panic!("expected Show, got {:?}", other),
+        }
+        // grant_root over the notes vault: refused
+        let g = json!({ "kind": "fileChange", "changes": [], "grant_root": f._dir.path().to_string_lossy() });
+        assert!(matches!(guard_card(&g, &r, &cwd), CardGuard::Refuse(_)));
+        // commands naming the notes vault: refused; others shown
+        let c = json!({ "kind": "commandExecution", "command": format!("type \"{}\\x.md\"", f.notes.display()) });
+        assert!(matches!(guard_card(&c, &r, &cwd), CardGuard::Refuse(_)));
+        let c = json!({ "kind": "commandExecution", "command": "dir", "cwd": f.notes.to_string_lossy() });
+        assert!(matches!(guard_card(&c, &r, &cwd), CardGuard::Refuse(_)));
+        let c = json!({ "kind": "commandExecution", "command": "dir" });
+        assert!(matches!(guard_card(&c, &r, &cwd), CardGuard::Show { .. }));
+        // unknown card kind: refused
+        assert!(matches!(guard_card(&json!({ "kind": "x" }), &r, &cwd), CardGuard::Refuse(_)));
+    }
+
+    /// Live, real vault paths, read-only: nothing is written anywhere.
+    /// `cargo test --bin opcode live_real_vaults -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_real_vaults() {
+        let home = dirs::home_dir().unwrap();
+        let notes = home.join(super::super::dfo_engines::DEFAULT_NOTES_FOLDER);
+        let work = home.join(super::super::dfo_engines::DEFAULT_VAULT_FOLDER);
+        assert!(notes.is_dir() && work.is_dir());
+        let r = Roots { notes_vault: &notes, work_vault: Some(&work), project: Some(&work) };
+        let content = notes.join("3 - Primary Notes").join("__opcode_guard_test__.md");
+        let v = check_write(&r, &content, Some("test"), WriteOp::Write);
+        println!("content note -> {:?}", v);
+        assert!(matches!(v, Verdict::Block(_)));
+        assert!(!content.exists());
+        let cc = notes.join("Command Center.md");
+        let v = check_write(&r, &cc, Some("x"), WriteOp::Write);
+        println!("Command Center.md -> {:?}", v);
+        assert!(matches!(v, Verdict::Ask { backup: true, .. }));
+        let v = check_write(&r, &notes.join(".obsidian").join("snippets").join("__opcode_test__.css"), Some("x"), WriteOp::Write);
+        println!("new snippet -> {:?}", v);
+        assert!(matches!(v, Verdict::Ask { backup: false, .. }));
+        let v = check_write(&r, &work.join("3 - All Notes").join("__opcode_guard_test__.md"), Some("x"), WriteOp::Write);
+        println!("work vault note -> {:?}", v);
+        assert_eq!(v, Verdict::Allow);
     }
 }

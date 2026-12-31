@@ -629,6 +629,9 @@ struct RunState {
     close_when_idle: bool,
     /// Approval cards produced so far (kept for the live test)
     cards_seen: Vec<Value>,
+    /// DFO fork (12.31.26): notes-vault files to back up before a "yes" goes
+    /// through, by request id
+    backups: HashMap<String, Vec<PathBuf>>,
 }
 
 pub struct CodexProc {
@@ -638,6 +641,8 @@ pub struct CodexProc {
     pending: Pending,
     run: std::sync::Mutex<RunState>,
     alive: AtomicBool,
+    /// The folder Codex runs in (relative paths in cards are read from here)
+    cwd: String,
 }
 
 impl CodexProc {
@@ -667,6 +672,7 @@ impl CodexProc {
             pending: std::sync::Mutex::new(HashMap::new()),
             run: std::sync::Mutex::new(RunState::default()),
             alive: AtomicBool::new(true),
+            cwd: cwd.to_string(),
         });
 
         // stderr: log only (Codex writes its own diagnostics there)
@@ -766,6 +772,33 @@ impl CodexProc {
                     run.cards_seen.push(c.clone());
                 }
                 (card, run.run_tag.clone())
+            };
+            // DFO fork (12.31.26): Opcode's shared Bastion check runs before
+            // DFO sees the card. Content is refused outright; a functionality
+            // file gets a warning and a backup before a "yes" goes through.
+            let card = match (card, app) {
+                (Some(card), Some(app)) => match super::dfo_engines::guard_card_for(app, &card, &self.cwd) {
+                    super::dfo_guard::CardGuard::Show { card, backups } => {
+                        if !backups.is_empty() {
+                            self.run.lock().unwrap().backups.insert(id.to_string(), backups);
+                        }
+                        Some(card)
+                    }
+                    super::dfo_guard::CardGuard::Refuse(reason) => {
+                        self.run.lock().unwrap().translator.mark_answered(&id);
+                        let _ = self
+                            .write(&json!({ "jsonrpc": "2.0", "id": id, "result": { "decision": "decline" } }))
+                            .await;
+                        if let Some(tag) = &tag {
+                            Self::emit_lines(app, tag, &[system_notice(
+                                "notice",
+                                &format!("Opcode refused a Codex change without asking: {}", super::dfo_guard::refusal(&reason)),
+                            )]);
+                        }
+                        return;
+                    }
+                },
+                (card, _) => card,
             };
             match (card, tag, app) {
                 (Some(card), Some(tag), Some(app)) => Self::emit_lines(app, &tag, &[card]),
@@ -1142,11 +1175,25 @@ pub async fn codex_answer_approval(
         .get(&thread_id)
         .cloned()
         .ok_or("This Codex chat is no longer running, so the request already expired")?;
-    let tag = {
+    let (tag, backups) = {
         let mut run = proc.run.lock().unwrap();
         run.translator.mark_answered(&request_id);
-        run.run_tag.clone()
+        (run.run_tag.clone(), run.backups.remove(&request_id.to_string()).unwrap_or_default())
     };
+    // DFO fork (12.31.26): a "yes" to a notes-vault functionality file backs
+    // it up first; if any backup fails, the answer becomes "no" (fail closed)
+    let mut decision = decision;
+    if decision == "accept" && !backups.is_empty() {
+        if let Err(e) = super::dfo_engines::backup_all(&app, &backups) {
+            decision = "decline".into();
+            if let Some(tag) = &tag {
+                CodexProc::emit_lines(&app, tag, &[system_notice(
+                    "error",
+                    &format!("The backup failed, so Opcode said no for you: {}", e),
+                )]);
+            }
+        }
+    }
     proc.write(&json!({ "jsonrpc": "2.0", "id": request_id, "result": { "decision": decision } }))
         .await?;
     if let Some(tag) = tag {
