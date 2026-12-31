@@ -28,6 +28,58 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
 
 const APPROVALS_REVIEWER: &str = "user";
+
+// DFO fork (12.30.26): Quick chat, a cheap Codex chat for small asks. Same
+// app-server path, but a small fast model at low effort, and no project docs
+// (the ~38 KB ClaudeVault AGENTS.md) riding along: `project_doc_max_bytes = 0`
+// drops them, and a short rules block goes in as developer instructions.
+// Sandbox, approvals and hooks (the read-only vault guard runs from
+// ~/.codex/hooks.json, not AGENTS.md) are untouched.
+pub const QUICK_MODEL: &str = "gpt-6-luna";
+pub const QUICK_EFFORT: &str = "low";
+pub const QUICK_SOURCE: &str = "opcode-quick";
+/// DFO's rules block, as written. `{BASTION}` becomes the read-only vault's
+/// full path at run time (built from the home folder, so no username is in
+/// the public repo).
+const QUICK_RULES_TEMPLATE: &str = "You are DFO's quick-chat assistant. Call him DFO, never his legal name. Lead with the point, short and plain, everyday analogies. Never use em dashes. Bullets for brainstorms. Code blocks for anything he'll copy. Don't make up details; say when you don't know. Bastion_R ({BASTION}) is read-only. For big file work, suggest switching to a full Codex chat.";
+
+pub fn quick_rules() -> String {
+    let bastion = dirs::home_dir()
+        .map(|h| h.join("Bastion_R_Local").to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Bastion_R_Local in the home folder".to_string());
+    QUICK_RULES_TEMPLATE.replace("{BASTION}", &bastion)
+}
+
+/// thread/start or thread/resume params. Quick chats add the lighter setup.
+pub fn thread_params(mut params: Value, quick: bool, starting: bool) -> Value {
+    params["approvalsReviewer"] = json!(APPROVALS_REVIEWER);
+    if quick {
+        params["model"] = json!(QUICK_MODEL);
+        params["config"] = json!({ "project_doc_max_bytes": 0 });
+        params["developerInstructions"] = json!(quick_rules());
+        if starting {
+            params["threadSource"] = json!(QUICK_SOURCE);
+        }
+    }
+    params
+}
+
+/// turn/start params. Quick chats always run the quick model at low effort;
+/// other Codex chats take the picked model, if any.
+pub fn turn_params(thread_id: &str, prompt: &str, picked_model: Option<&str>, quick: bool) -> Value {
+    let mut turn = json!({
+        "threadId": thread_id,
+        "input": [{ "type": "text", "text": prompt, "text_elements": [] }],
+    });
+    if quick {
+        turn["model"] = json!(QUICK_MODEL);
+        turn["effort"] = json!(QUICK_EFFORT);
+    } else if let Some(m) = picked_model {
+        // Applies to this turn and the thread's later turns
+        turn["model"] = json!(m);
+    }
+    turn
+}
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 // ---------------------------------------------------------------------------
@@ -874,7 +926,9 @@ pub async fn codex_send(
     prompt: String,
     run_tag: String,
     model: Option<String>,
+    quick: Option<bool>,
 ) -> Result<String, String> {
+    let quick = quick.unwrap_or(false);
     validate_dir(&project_path)?;
     if !valid_tag(&run_tag) {
         return Err("Invalid run tag".into());
@@ -902,21 +956,13 @@ pub async fn codex_send(
                 Some(tid) => {
                     p.request(
                         "thread/resume",
-                        json!({
-                            "threadId": tid,
-                            "cwd": project_path,
-                            "approvalsReviewer": APPROVALS_REVIEWER,
-                            "excludeTurns": true,
-                        }),
+                        thread_params(json!({ "threadId": tid, "cwd": project_path, "excludeTurns": true }), quick, false),
                     )
                     .await
                 }
                 None => {
-                    p.request(
-                        "thread/start",
-                        json!({ "cwd": project_path, "approvalsReviewer": APPROVALS_REVIEWER }),
-                    )
-                    .await
+                    p.request("thread/start", thread_params(json!({ "cwd": project_path }), quick, true))
+                        .await
                 }
             };
             let resp = match resp {
@@ -957,7 +1003,11 @@ pub async fn codex_send(
         run.close_when_idle = false;
         run.translator.begin();
     }
-    let shown_model = picked_model.clone().map(Value::String).unwrap_or(thread_model);
+    let shown_model = if quick {
+        json!(QUICK_MODEL)
+    } else {
+        picked_model.clone().map(Value::String).unwrap_or(thread_model)
+    };
     let _ = app.emit(
         &format!("claude-output:run:{}", run_tag),
         json!({
@@ -971,11 +1021,7 @@ pub async fn codex_send(
         .to_string(),
     );
 
-    let mut turn = json!({ "threadId": tid, "input": [{ "type": "text", "text": prompt, "text_elements": [] }] });
-    if let Some(m) = &picked_model {
-        // Applies to this turn and the thread's later turns
-        turn["model"] = json!(m);
-    }
+    let turn = turn_params(&tid, &prompt, picked_model.as_deref(), quick);
     let started = proc.request("turn/start", turn).await;
     match started {
         Ok(resp) => {
@@ -1194,6 +1240,36 @@ mod tests {
         assert!(r["five_hour"].is_null());
         assert_eq!(r["seven_day"]["utilization"], 0.3);
         assert!(r["seven_day"]["resetsAt"].is_null());
+    }
+
+    #[test]
+    fn quick_thread_drops_project_docs_and_keeps_user_approvals() {
+        let start = thread_params(json!({ "cwd": "x" }), true, true);
+        assert_eq!(start["approvalsReviewer"], "user");
+        assert_eq!(start["model"], QUICK_MODEL);
+        assert_eq!(start["config"]["project_doc_max_bytes"], 0);
+        assert_eq!(start["developerInstructions"], quick_rules());
+        assert!(!quick_rules().contains("{BASTION}"));
+        assert!(quick_rules().contains("Bastion_R_Local) is read-only"));
+        assert_eq!(start["threadSource"], QUICK_SOURCE);
+        assert!(start.get("sandbox").is_none(), "sandbox stays the profile's");
+        let resume = thread_params(json!({ "threadId": "t" }), true, false);
+        assert_eq!(resume["config"]["project_doc_max_bytes"], 0);
+        assert!(resume.get("threadSource").is_none());
+        // A normal Codex chat is unchanged
+        let normal = thread_params(json!({ "cwd": "x" }), false, true);
+        assert_eq!(normal, json!({ "cwd": "x", "approvalsReviewer": "user" }));
+    }
+
+    #[test]
+    fn quick_turn_is_low_effort_on_the_quick_model() {
+        let t = turn_params("t", "hi", Some("gpt-6.3-astra"), true);
+        assert_eq!(t["model"], QUICK_MODEL);
+        assert_eq!(t["effort"], "low");
+        let n = turn_params("t", "hi", Some("gpt-6.3-astra"), false);
+        assert_eq!(n["model"], "gpt-6.3-astra");
+        assert!(n.get("effort").is_none());
+        assert!(turn_params("t", "hi", None, false).get("model").is_none());
     }
 
     #[test]
@@ -1419,6 +1495,60 @@ mod tests {
         let reply = p.run.lock().unwrap().translator.last_text.clone();
         println!("reply: {}", reply);
         assert!(reply.to_lowercase().contains("pong"));
+        p.shutdown().await;
+    }
+
+    /// Live smoke test for Quick chat: quick model, low effort, no AGENTS.md,
+    /// hooks (the vault guard) still loaded
+    #[tokio::test]
+    #[ignore]
+    async fn live_quick_chat() {
+        let cwd = dirs::home_dir().unwrap().join("ClaudeVault");
+        let p = CodexProc::spawn(None, &cwd.to_string_lossy(), None).await.expect("spawn");
+        let mut params = thread_params(json!({ "cwd": cwd }), true, true);
+        params["ephemeral"] = json!(true);
+        let resp = p.request("thread/start", params).await.expect("thread/start");
+        println!("model: {}", resp["model"]);
+        println!("approvalsReviewer: {}", resp["approvalsReviewer"]);
+        println!("sandbox: {}", resp["sandbox"]);
+        println!("instructionSources: {}", resp["instructionSources"]);
+        assert_eq!(resp["model"], QUICK_MODEL);
+        assert_eq!(resp["approvalsReviewer"], "user");
+        let sources = resp["instructionSources"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !sources.iter().any(|s| s.as_str().unwrap_or("").to_lowercase().ends_with("agents.md")),
+            "AGENTS.md still loaded"
+        );
+        let tid = resp["thread"]["id"].as_str().unwrap().to_string();
+        let hooks = p.request("hooks/list", json!({ "threadId": tid })).await.expect("hooks/list");
+        let listed: Vec<String> = hooks["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|d| d["hooks"].as_array().cloned().unwrap_or_default())
+            .map(|h| format!("{} {} trust={} enabled={}", h["eventName"], h["command"], h["trustStatus"], h["enabled"]))
+            .collect();
+        for h in &listed {
+            println!("hook: {}", h);
+        }
+        assert!(
+            listed.iter().any(|h| h.starts_with("\"preToolUse\"") && h.contains("vault_guard.py") && h.contains("enabled=true")),
+            "vault guard hook not loaded"
+        );
+        p.run.lock().unwrap().run_tag = Some("test".into());
+        p.request("turn/start", turn_params(&tid, "Reply with exactly: pong", None, true))
+            .await
+            .expect("turn/start");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while p.run.lock().unwrap().run_tag.is_some() {
+            assert!(Instant::now() < deadline, "no turn/completed in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let reply = p.run.lock().unwrap().translator.last_text.clone();
+        println!("reply: {}", reply);
+        assert!(reply.to_lowercase().contains("pong"));
+        let read = p.request("thread/read", json!({ "threadId": tid, "includeTurns": false })).await.expect("thread/read");
+        println!("thread model: {} effort: {}", read["thread"]["model"], read["thread"]["reasoningEffort"]);
         p.shutdown().await;
     }
 

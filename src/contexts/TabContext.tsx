@@ -22,7 +22,7 @@ export interface Tab {
   hasUnsavedChanges: boolean;
   order: number;
   pinned?: boolean; // DFO fork: pinned tabs sit at the left and can't be closed until unpinned
-  engine?: 'claude' | 'codex'; // DFO fork (12.30.26): chat engine, shown as a tab badge
+  engine?: 'claude' | 'codex' | 'quick'; // DFO fork (12.30.26): chat engine, shown as a tab badge
   initialModel?: PromptModel; // DFO fork: picker start for a fresh chat
   icon?: string;
   createdAt: Date;

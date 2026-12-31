@@ -103,11 +103,13 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, onCo
           <span
             className={cn(
               "absolute -bottom-1 -right-1.5 rounded-[3px] px-[2px] text-[8px] font-bold leading-[10px] border border-background",
-              tab.engine === 'codex' ? "bg-emerald-500 text-white" : "bg-orange-500 text-white"
+              tab.engine === 'codex' ? "bg-emerald-500 text-white"
+                : tab.engine === 'quick' ? "bg-sky-500 text-white"
+                : "bg-orange-500 text-white"
             )}
-            title={tab.engine === 'codex' ? 'Codex chat' : 'Claude chat'}
+            title={tab.engine === 'codex' ? 'Codex chat' : tab.engine === 'quick' ? 'Quick chat (Codex, light)' : 'Claude chat'}
           >
-            {tab.engine === 'codex' ? 'X' : 'C'}
+            {tab.engine === 'codex' ? 'X' : tab.engine === 'quick' ? 'Quick' : 'C'}
           </span>
         )}
       </div>

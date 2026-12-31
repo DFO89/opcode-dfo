@@ -255,6 +255,15 @@ const MODELS: Model[] = [
     icon: <Zap className="h-3.5 w-3.5" />,
     shortName: "X",
     color: "text-emerald-500"
+  },
+  // DFO fork (12.30.26): a cheap Codex chat for small asks (GPT-6-Luna, low effort, no AGENTS.md)
+  {
+    id: "quick",
+    name: "Quick chat",
+    description: "Cheap Codex chat for small asks: GPT-6-Luna, low effort, short rules instead of AGENTS.md",
+    icon: <Zap className="h-3.5 w-3.5" />,
+    shortName: "Quick",
+    color: "text-sky-500"
   }
 ];
 
@@ -312,7 +321,7 @@ const FloatingPromptInputInner = (
   const pickerEntries: Model[] = codexModels.length === 0
     ? MODELS.map((m) => ({ ...m, key: m.id }))
     : [
-        ...MODELS.filter((m) => m.id !== "codex").map((m) => ({ ...m, key: m.id })),
+        ...MODELS.filter((m) => m.id !== "codex" && m.id !== "quick").map((m) => ({ ...m, key: m.id })),
         ...codexModels.map((m) => ({
           id: "codex" as PromptModel,
           key: `codex:${m.model}`,
@@ -326,6 +335,7 @@ const FloatingPromptInputInner = (
           shortName: m.name.replace(/^GPT-/i, ""),
           color: "text-emerald-500",
         })),
+        ...MODELS.filter((m) => m.id === "quick").map((m) => ({ ...m, key: m.id })),
       ];
   const isSelectedEntry = (entry: Model) =>
     entry.id === selectedModel && (entry.id !== "codex" || !entry.codexModel || entry.codexModel === effectiveCodexModel);
@@ -346,7 +356,8 @@ const FloatingPromptInputInner = (
   // A resumed Codex chat shows Codex in the picker
   useEffect(() => {
     if (lockedEngine === "codex" && selectedModel !== "codex") setSelectedModel("codex");
-    if (lockedEngine === "claude" && selectedModel === "codex") setSelectedModel("opus");
+    if (lockedEngine === "quick" && selectedModel !== "quick") setSelectedModel("quick");
+    if (lockedEngine === "claude" && (selectedModel === "codex" || selectedModel === "quick")) setSelectedModel("opus");
   }, [lockedEngine]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedThinkingMode, setSelectedThinkingMode] = useState<ThinkingMode>("auto");
   const [isExpanded, setIsExpanded] = useState(false);

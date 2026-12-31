@@ -8,7 +8,7 @@
 import { api, type Session } from "@/lib/api";
 
 /** What the prompt box's picker can choose */
-export type PromptModel = "fable" | "opus" | "sonnet" | "haiku" | "codex";
+export type PromptModel = "fable" | "opus" | "sonnet" | "haiku" | "codex" | "quick";
 
 /**
  * The --model value Claude Code gets. "opus", "sonnet" and "haiku" are Claude
@@ -20,19 +20,51 @@ export const cliModel = (model: PromptModel): string =>
 
 /** Short label for a picked model (queued prompts) */
 export const promptModelLabel = (model: PromptModel): string =>
-  ({ fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", codex: "Codex" })[model] ?? model;
+  ({ fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", codex: "Codex", quick: "Quick" })[model] ?? model;
 
 /** Which program runs a chat */
-export type ChatEngine = "claude" | "codex";
+export type ChatEngine = "claude" | "codex" | "quick";
+
+/**
+ * Codex runs the chat: full Codex chats and Quick chats (DFO fork 12.30.26:
+ * a cheap Codex chat, gpt-6-luna at low effort, without AGENTS.md).
+ */
+export const runsOnCodex = (engine?: ChatEngine | null): boolean => engine === "codex" || engine === "quick";
+
+/** The picker entry that matches an engine */
+export const modelOfEngine = (engine: ChatEngine): PromptModel =>
+  engine === "codex" ? "codex" : engine === "quick" ? "quick" : "opus";
 
 export const engineOfModel = (model: PromptModel): ChatEngine =>
-  model === "codex" ? "codex" : "claude";
+  model === "codex" ? "codex" : model === "quick" ? "quick" : "claude";
 
 export const engineOfSession = (session?: Pick<Session, "engine"> | null): ChatEngine =>
-  session?.engine === "codex" ? "codex" : "claude";
+  session?.engine === "codex" ? "codex" : session?.engine === "quick" ? "quick" : "claude";
 
 export const engineLabel = (engine: ChatEngine): string =>
-  engine === "codex" ? "Codex" : "Claude";
+  engine === "codex" ? "Codex" : engine === "quick" ? "Quick" : "Claude";
+
+// Quick chats are Codex threads; Codex doesn't hand back which ones are Quick
+// (thread/list drops the threadSource tag), so Opcode keeps their ids.
+const QUICK_THREADS_KEY = "opcode.quickThreads";
+function readQuickThreads(): string[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(QUICK_THREADS_KEY) || "[]");
+    return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+export function rememberQuickThread(threadId: string) {
+  const list = readQuickThreads();
+  if (list.includes(threadId)) return;
+  try {
+    localStorage.setItem(QUICK_THREADS_KEY, JSON.stringify([...list, threadId]));
+  } catch {
+    /* ignore */
+  }
+}
+export const isQuickThread = (threadId: string): boolean => readQuickThreads().includes(threadId);
 
 /** A Codex model the picker can offer (from Codex's own `model/list`) */
 export interface CodexModel {
@@ -88,7 +120,8 @@ export async function loadProjectChats(project: { id: string; path: string }): P
       return [] as Session[];
     }),
   ]);
-  const all = [...claude, ...codex];
+  const quick = new Set(readQuickThreads());
+  const all = [...claude, ...codex.map((s) => (quick.has(s.id) ? { ...s, engine: "quick" as const } : s))];
   all.sort(
     (a, b) => (b.last_activity ?? b.created_at ?? 0) - (a.last_activity ?? a.created_at ?? 0)
   );

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef } from 'react';
-import { loadProjectChats } from "@/lib/dfoCodex";
+import { engineOfModel, loadProjectChats } from "@/lib/dfoCodex";
 import { motion } from 'framer-motion';
 import { useTabState } from '@/hooks/useTabState';
 import { useScreenTracking } from '@/hooks/useAnalytics';
@@ -79,7 +79,7 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
   }, [updateTab]);
 
   // DFO fork (12.30.26): keep the tab's engine badge in step with the chat
-  const handleEngineChange = useCallback((engine: 'claude' | 'codex') => {
+  const handleEngineChange = useCallback((engine: 'claude' | 'codex' | 'quick') => {
     if (tabRef.current.engine !== engine) updateTab(tabRef.current.id, { engine });
   }, [updateTab]);
 
@@ -389,7 +389,7 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
                 try {
                   createChatTab(undefined, 'New Chat', path, {
                     initialModel: model,
-                    engine: model === 'codex' ? 'codex' : 'claude',
+                    engine: engineOfModel(model),
                   });
                 } catch (err) {
                   console.warn('Could not open a new chat tab:', err);

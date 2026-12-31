@@ -56,7 +56,7 @@ export interface Session {
   /** Unix timestamp of the latest message or reply; Chats list sorts by it (DFO fork) */
   last_activity?: number;
   /** Which program runs this chat (DFO fork, 12.30.26). Missing = Claude */
-  engine?: 'claude' | 'codex';
+  engine?: 'claude' | 'codex' | 'quick';
 }
 
 /**
@@ -1144,9 +1144,10 @@ export const api = {
     threadId: string | null,
     prompt: string,
     runTag: string,
-    model?: string | null
+    model?: string | null,
+    quick?: boolean
   ): Promise<string> {
-    return apiCall<string>("codex_send", { projectPath, threadId, prompt, runTag, model: model ?? null });
+    return apiCall<string>("codex_send", { projectPath, threadId, prompt, runTag, model: model ?? null, quick: !!quick });
   },
 
   /** The Codex models this account can use: {model, name, description, is_default} */

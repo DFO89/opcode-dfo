@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { ChatEngine, PromptModel } from "@/lib/dfoCodex";
+import { runsOnCodex, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
 import { api } from "@/lib/api";
 import { listen } from "@/lib/tauriEvents";
 import { Cpu, Gauge } from "lucide-react";
@@ -228,8 +228,8 @@ function sessionCost(messages: ClaudeStreamMessage[]): number | null {
 // the backend (`codex-rate-limits` event, `codex_read_rate_limits` call).
 const PLAN_USAGE_KEY = "opcode.planUsage";
 const PLAN_USAGE_EVENT = "opcode:plan-usage";
-const planKey = (engine: ChatEngine) => (engine === "codex" ? `${PLAN_USAGE_KEY}.codex` : PLAN_USAGE_KEY);
-const planEvent = (engine: ChatEngine) => (engine === "codex" ? `${PLAN_USAGE_EVENT}.codex` : PLAN_USAGE_EVENT);
+const planKey = (engine: ChatEngine) => (runsOnCodex(engine) ? `${PLAN_USAGE_KEY}.codex` : PLAN_USAGE_KEY);
+const planEvent = (engine: ChatEngine) => (runsOnCodex(engine) ? `${PLAN_USAGE_EVENT}.codex` : PLAN_USAGE_EVENT);
 const PLAN_WARN_PERCENT = 80;
 
 interface PlanWindow {
@@ -497,7 +497,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   // "time until reset" fresh.
   const [planUsage, setPlanUsage] = useState<PlanUsage | null>(() => readPlanUsage(engine));
   const [, setTick] = useState(0);
-  const isCodex = engine === "codex";
+  // Quick chats are Codex too: same account, same Codex plan limits
+  const isCodex = runsOnCodex(engine);
   const sessionPlan = useMemo(() => (isCodex ? null : latestPlanUsage(messages)), [messages, isCodex]);
   const sessionPlanJson = sessionPlan ? JSON.stringify(sessionPlan) : null;
   const lastStoredPlanRef = useRef<string | null>(null);
