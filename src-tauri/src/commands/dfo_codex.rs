@@ -50,6 +50,43 @@ pub fn quick_rules() -> String {
     QUICK_RULES_TEMPLATE.replace("{BASTION}", &bastion)
 }
 
+// DFO fork (12.31.26): Quick chats run in an empty folder, not the project.
+// Codex rescans every skills folder under the chat's folder on each chat start
+// and each turn, and with the elevated Windows sandbox each skill file read is
+// its own sandboxed request (~59 reads, 20 s to 2 min in ClaudeVault). In an
+// empty folder: 0.2 s start, 1.9 s reply. One folder per project, under
+// Opcode's app data, so Codex's own list-by-folder (`thread/list` with `cwd`)
+// still tells which project a Quick chat came from. The folder becomes the
+// chat's writable workspace; the profile's write folders, deny list, hooks and
+// approvals are unchanged.
+const QUICK_DIR: &str = "quick-chats";
+
+/// The per-project folder name: the project path with every non-alphanumeric
+/// character turned into `-`, lowercased (Windows paths ignore case), so one
+/// project always maps to one folder.
+pub fn quick_folder_name(project_path: &str) -> String {
+    let trimmed = project_path.trim_end_matches(|c| c == '\\' || c == '/');
+    trimmed
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect()
+}
+
+fn quick_dir_path(app: &AppHandle, project_path: &str) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("No app data folder for Quick chats: {}", e))?;
+    Ok(base.join(QUICK_DIR).join(quick_folder_name(project_path)))
+}
+
+/// The Quick chat folder for a project, created (empty) if missing.
+fn quick_workspace(app: &AppHandle, project_path: &str) -> Result<String, String> {
+    let dir = quick_dir_path(app, project_path)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the Quick chat folder: {}", e))?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
 /// thread/start or thread/resume params. Quick chats add the lighter setup.
 pub fn thread_params(mut params: Value, quick: bool, starting: bool) -> Value {
     params["approvalsReviewer"] = json!(APPROVALS_REVIEWER);
@@ -951,17 +988,19 @@ pub async fn codex_send(
     let (proc, tid, thread_model) = match existing {
         Some(p) => (p, thread_id.clone().unwrap(), Value::Null),
         None => {
-            let p = CodexProc::spawn(Some(app.clone()), &project_path, Some(state.clone())).await?;
+            // Quick chats run in their own empty folder (see QUICK_DIR)
+            let cwd = if quick { quick_workspace(&app, &project_path)? } else { project_path.clone() };
+            let p = CodexProc::spawn(Some(app.clone()), &cwd, Some(state.clone())).await?;
             let resp = match &thread_id {
                 Some(tid) => {
                     p.request(
                         "thread/resume",
-                        thread_params(json!({ "threadId": tid, "cwd": project_path, "excludeTurns": true }), quick, false),
+                        thread_params(json!({ "threadId": tid, "cwd": cwd, "excludeTurns": true }), quick, false),
                     )
                     .await
                 }
                 None => {
-                    p.request("thread/start", thread_params(json!({ "cwd": project_path }), quick, true))
+                    p.request("thread/start", thread_params(json!({ "cwd": cwd }), quick, true))
                         .await
                 }
             };
@@ -1139,12 +1178,41 @@ pub async fn codex_list_threads(app: AppHandle, project_path: String) -> Result<
     let state = app.state::<Arc<CodexState>>().inner().clone();
     let util = state.util().await?;
     let mut out = Vec::new();
+    for t in list_threads_in(&util, &project_path).await? {
+        out.push(thread_to_session(&t, &project_path));
+    }
+    // DFO fork (12.31.26): the project's Quick chats live in their own folder.
+    // Listed under the project they came from, tagged Quick. A Quick chat
+    // started before the move (in the project folder) can show up in both
+    // lists after a resume; the Quick folder's entry wins.
+    if let Ok(dir) = quick_dir_path(&app, &project_path) {
+        if dir.is_dir() {
+            match list_threads_in(&util, &dir.to_string_lossy()).await {
+                Ok(threads) => {
+                    for t in threads {
+                        let id = str_of(&t, "id");
+                        out.retain(|s| s.get("id").and_then(|v| v.as_str()) != Some(&id[..]));
+                        let mut s = thread_to_session(&t, &project_path);
+                        s["engine"] = json!("quick");
+                        out.push(s);
+                    }
+                }
+                Err(e) => log::warn!("Could not list Quick chats: {}", e),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Saved (non-ephemeral) threads whose folder is `cwd`, up to 500.
+async fn list_threads_in(util: &Arc<CodexProc>, cwd: &str) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..5 {
         let resp = util
             .request(
                 "thread/list",
-                json!({ "cwd": project_path, "limit": 100, "sortKey": "updated_at", "cursor": cursor }),
+                json!({ "cwd": cwd, "limit": 100, "sortKey": "updated_at", "cursor": cursor }),
             )
             .await?;
         if let Some(data) = resp.get("data").and_then(|d| d.as_array()) {
@@ -1152,7 +1220,7 @@ pub async fn codex_list_threads(app: AppHandle, project_path: String) -> Result<
                 if t.get("ephemeral").and_then(|e| e.as_bool()).unwrap_or(false) {
                     continue;
                 }
-                out.push(thread_to_session(t, &project_path));
+                out.push(t.clone());
             }
         }
         cursor = resp.get("nextCursor").and_then(|c| c.as_str()).map(|s| s.to_string());
@@ -1259,6 +1327,18 @@ mod tests {
         // A normal Codex chat is unchanged
         let normal = thread_params(json!({ "cwd": "x" }), false, true);
         assert_eq!(normal, json!({ "cwd": "x", "approvalsReviewer": "user" }));
+    }
+
+    #[test]
+    fn quick_folder_is_one_per_project() {
+        let a = quick_folder_name(r"C:\Users\x\ClaudeVault");
+        assert_eq!(a, "c--users-x-claudevault");
+        // Case and a trailing slash don't make a second folder
+        assert_eq!(quick_folder_name(r"c:\users\X\claudevault\"), a);
+        assert_ne!(quick_folder_name(r"C:\Users\x\ArcanumVault"), a);
+        // Nothing that could climb out of the quick-chats folder
+        assert!(!quick_folder_name(r"..\..\evil").contains(".."));
+        assert!(!quick_folder_name("a/b\\c").contains(['/', '\\']));
     }
 
     #[test]
@@ -1496,6 +1576,53 @@ mod tests {
         println!("reply: {}", reply);
         assert!(reply.to_lowercase().contains("pong"));
         p.shutdown().await;
+    }
+
+    /// Live: a Quick chat in its own empty folder starts fast, replies, and
+    /// `thread/list` by that folder finds it (how the Chats list shows it)
+    #[tokio::test]
+    #[ignore]
+    async fn live_quick_chat_in_empty_folder() {
+        let dir = std::env::temp_dir()
+            .join("codex-tests")
+            .join(QUICK_DIR)
+            .join(quick_folder_name(r"C:\Users\test\ClaudeVault"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let p = CodexProc::spawn(None, &cwd, None).await.expect("spawn");
+        let t0 = Instant::now();
+        let resp = p
+            .request("thread/start", thread_params(json!({ "cwd": cwd }), true, true))
+            .await
+            .expect("thread/start");
+        println!("thread start: {:.1}s", t0.elapsed().as_secs_f64());
+        println!("sandbox: {}", resp["sandbox"]);
+        assert_eq!(resp["approvalsReviewer"], "user");
+        let tid = resp["thread"]["id"].as_str().unwrap().to_string();
+        p.run.lock().unwrap().run_tag = Some("test".into());
+        let t1 = Instant::now();
+        p.request("turn/start", turn_params(&tid, "Reply with exactly: pong", None, true))
+            .await
+            .expect("turn/start");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while p.run.lock().unwrap().run_tag.is_some() {
+            assert!(Instant::now() < deadline, "no turn/completed in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        println!("reply in {:.1}s: {}", t1.elapsed().as_secs_f64(), p.run.lock().unwrap().translator.last_text);
+        let listed = list_threads_in(&p, &cwd).await.expect("thread/list");
+        println!("listed in folder: {}", listed.len());
+        assert!(listed.iter().any(|t| str_of(t, "id") == tid), "thread/list by folder missed the Quick chat");
+        // Resume with the same folder works (reopening from Chats, after the
+        // first chat's process ended)
+        p.shutdown().await;
+        let p2 = CodexProc::spawn(None, &cwd, None).await.expect("spawn 2");
+        let r = p2
+            .request("thread/resume", thread_params(json!({ "threadId": tid, "cwd": cwd, "excludeTurns": true }), true, false))
+            .await
+            .expect("thread/resume");
+        assert_eq!(r["approvalsReviewer"], "user");
+        p2.shutdown().await;
     }
 
     /// Live smoke test for Quick chat: quick model, low effort, no AGENTS.md,
