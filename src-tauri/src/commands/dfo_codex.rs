@@ -1,0 +1,1234 @@
+//! DFO fork (12.30.26): Codex as a second chat engine.
+//!
+//! Each Codex chat gets one long-lived `codex app-server` child (JSON-RPC,
+//! one JSON object per line over stdio). Codex events are translated into the
+//! same Claude-shaped stream-json lines Opcode already renders, and emitted on
+//! the same run-tagged channels (`claude-output|complete:run:<tag>`), so the
+//! chat view, step groups, Copy, the stall notice and Stop need no Codex path.
+//!
+//! Approval requests (file edits, commands) become a `codex_approval` line
+//! that the chat shows as a yes/no card. Every thread starts or resumes with
+//! `approvalsReviewer: "user"`, so the AI auto-reviewer never answers for DFO.
+//!
+//! A shared utility app-server (no chat attached) serves the chat list
+//! (`thread/list`) and history (`thread/read`).
+
+#![allow(dead_code)] // commands are registered from main.rs, not the lib
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{oneshot, Mutex};
+
+const APPROVALS_REVIEWER: &str = "user";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+// ---------------------------------------------------------------------------
+// Translation: Codex items/notifications -> Claude-shaped stream lines
+// ---------------------------------------------------------------------------
+
+fn assistant(content: Value) -> Value {
+    json!({
+        "type": "assistant",
+        "engine": "codex",
+        "message": { "role": "assistant", "content": content }
+    })
+}
+
+fn user(content: Value) -> Value {
+    json!({
+        "type": "user",
+        "engine": "codex",
+        "message": { "role": "user", "content": content }
+    })
+}
+
+fn tool_pair(id: &str, name: &str, input: Value, output: String, is_error: bool) -> Vec<Value> {
+    vec![
+        assistant(json!([{ "type": "tool_use", "id": id, "name": name, "input": input }])),
+        user(json!([{
+            "type": "tool_result",
+            "tool_use_id": id,
+            "content": output,
+            "is_error": is_error
+        }])),
+    ]
+}
+
+fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("")
+}
+
+fn status_note(status: &str) -> Option<&'static str> {
+    match status {
+        "declined" => Some("Declined by DFO."),
+        "failed" => Some("Failed."),
+        _ => None,
+    }
+}
+
+/// Plain label for a fileChange kind: add, update, delete.
+fn change_kind(change: &Value) -> String {
+    change
+        .get("kind")
+        .and_then(|k| k.get("type"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("update")
+        .to_string()
+}
+
+/// One finished Codex item as zero or more Claude-shaped lines. Used for live
+/// turns (on `item/completed`) and for history (`thread/read`).
+pub fn item_to_messages(item: &Value) -> Vec<Value> {
+    let id = str_of(item, "id");
+    match str_of(item, "type") {
+        "userMessage" => {
+            let text: Vec<String> = item
+                .get("content")
+                .and_then(|c| c.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter(|p| str_of(p, "type") == "text")
+                        .map(|p| str_of(p, "text").to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let text = text.join("\n");
+            if text.trim().is_empty() {
+                return vec![];
+            }
+            vec![user(json!([{ "type": "text", "text": text }]))]
+        }
+        "agentMessage" => {
+            let text = str_of(item, "text");
+            if text.trim().is_empty() {
+                return vec![];
+            }
+            vec![assistant(json!([{ "type": "text", "text": text }]))]
+        }
+        "reasoning" => {
+            let mut parts: Vec<String> = Vec::new();
+            for key in ["summary", "content"] {
+                if let Some(arr) = item.get(key).and_then(|v| v.as_array()) {
+                    for p in arr {
+                        if let Some(s) = p.as_str() {
+                            if !s.trim().is_empty() {
+                                parts.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+                if !parts.is_empty() {
+                    break; // summary is enough when present
+                }
+            }
+            if parts.is_empty() {
+                return vec![];
+            }
+            vec![assistant(json!([{ "type": "thinking", "thinking": parts.join("\n\n") }]))]
+        }
+        "commandExecution" => {
+            let status = str_of(item, "status");
+            let mut output = item
+                .get("aggregatedOutput")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let exit = item.get("exitCode").and_then(|v| v.as_i64());
+            if let Some(note) = status_note(status) {
+                if !output.is_empty() {
+                    output.push('\n');
+                }
+                output.push_str(note);
+            }
+            let is_error = status == "failed" || status == "declined" || exit.map_or(false, |c| c != 0);
+            tool_pair(
+                id,
+                "Bash",
+                json!({ "command": str_of(item, "command") }),
+                output,
+                is_error,
+            )
+        }
+        "fileChange" => {
+            let status = str_of(item, "status");
+            let changes = item.get("changes").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for (n, change) in changes.iter().enumerate() {
+                let tool_id = format!("{}:{}", id, n);
+                let result = status_note(status).unwrap_or("Applied.").to_string();
+                out.extend(tool_pair(
+                    &tool_id,
+                    "codex_patch",
+                    json!({
+                        "file_path": str_of(change, "path"),
+                        "kind": change_kind(change),
+                        "diff": str_of(change, "diff"),
+                    }),
+                    result,
+                    status == "failed" || status == "declined",
+                ));
+            }
+            out
+        }
+        "mcpToolCall" => {
+            let name = format!("mcp__{}__{}", str_of(item, "server"), str_of(item, "tool"));
+            let is_error = item.get("error").map_or(false, |e| !e.is_null());
+            let output = if is_error {
+                item.get("error").map(|e| e.to_string()).unwrap_or_default()
+            } else {
+                item.get("result").map(|r| r.to_string()).unwrap_or_default()
+            };
+            tool_pair(
+                id,
+                &name,
+                item.get("arguments").cloned().unwrap_or(json!({})),
+                output,
+                is_error,
+            )
+        }
+        "webSearch" => tool_pair(
+            id,
+            "WebSearch",
+            json!({ "query": str_of(item, "query") }),
+            String::new(),
+            false,
+        ),
+        _ => vec![],
+    }
+}
+
+/// A saved Codex thread (from `thread/read` with turns) as chat history.
+pub fn thread_to_history(thread: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Some(turns) = thread.get("turns").and_then(|t| t.as_array()) {
+        for turn in turns {
+            if let Some(items) = turn.get("items").and_then(|i| i.as_array()) {
+                for item in items {
+                    out.extend(item_to_messages(item));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Codex thread metadata as an Opcode chat list entry (same fields as Session).
+pub fn thread_to_session(thread: &Value, project_path: &str) -> Value {
+    let project_id: String = project_path
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let created = thread.get("createdAt").and_then(|v| v.as_u64()).unwrap_or(0);
+    let updated = thread.get("updatedAt").and_then(|v| v.as_u64()).unwrap_or(created);
+    let name = thread.get("name").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty());
+    let preview = str_of(thread, "preview");
+    json!({
+        "id": str_of(thread, "id"),
+        "project_id": project_id,
+        "project_path": project_path,
+        "created_at": created,
+        "first_message": if preview.is_empty() { Value::Null } else { json!(preview) },
+        "title": name,
+        "last_activity": updated,
+        "engine": "codex",
+    })
+}
+
+/// Per-turn translation state. Pure, so it can be tested without a process.
+#[derive(Default)]
+pub struct Translator {
+    /// fileChange / commandExecution items seen in `item/started`, by id, so
+    /// an approval request (which only carries itemId) can name the file
+    items: HashMap<String, Value>,
+    last_text: String,
+    started: Option<Instant>,
+    /// Approval requests already answered by Opcode (request id as string)
+    answered: Vec<String>,
+}
+
+pub enum Translated {
+    Lines(Vec<Value>),
+    /// The turn is over: lines to emit, then completion (success flag)
+    Done(Vec<Value>, bool),
+}
+
+impl Translator {
+    pub fn begin(&mut self) {
+        *self = Translator { started: Some(Instant::now()), ..Default::default() };
+    }
+
+    pub fn mark_answered(&mut self, request_id: &Value) {
+        self.answered.push(request_id.to_string());
+    }
+
+    pub fn on_notification(&mut self, method: &str, params: &Value) -> Translated {
+        match method {
+            "item/started" => {
+                if let Some(item) = params.get("item") {
+                    let t = str_of(item, "type");
+                    if t == "fileChange" || t == "commandExecution" {
+                        self.items.insert(str_of(item, "id").to_string(), item.clone());
+                    }
+                }
+                Translated::Lines(vec![])
+            }
+            "item/completed" => {
+                let Some(item) = params.get("item") else { return Translated::Lines(vec![]) };
+                match str_of(item, "type") {
+                    // The prompt is already on screen (the chat adds it on send)
+                    "userMessage" => Translated::Lines(vec![]),
+                    t => {
+                        if t == "agentMessage" {
+                            let text = str_of(item, "text");
+                            if !text.trim().is_empty() {
+                                self.last_text = text.to_string();
+                            }
+                        }
+                        Translated::Lines(item_to_messages(item))
+                    }
+                }
+            }
+            "serverRequest/resolved" => {
+                let rid = params.get("requestId").cloned().unwrap_or(Value::Null);
+                if self.answered.contains(&rid.to_string()) {
+                    return Translated::Lines(vec![]);
+                }
+                // Resolved without DFO's answer (e.g. the turn was stopped)
+                Translated::Lines(vec![json!({
+                    "type": "codex_approval_resolved",
+                    "request_id": rid,
+                    "decision": Value::Null,
+                })])
+            }
+            "error" => {
+                if params.get("willRetry").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    return Translated::Lines(vec![]);
+                }
+                let msg = params
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("Codex reported an error.");
+                Translated::Lines(vec![system_notice("error", &format!("Codex: {}", msg))])
+            }
+            "turn/completed" => {
+                let turn = params.get("turn").cloned().unwrap_or(json!({}));
+                let status = str_of(&turn, "status");
+                let ok = status == "completed";
+                let duration_ms = turn
+                    .get("durationMs")
+                    .and_then(|v| v.as_u64())
+                    .or_else(|| self.started.map(|s| s.elapsed().as_millis() as u64))
+                    .unwrap_or(0);
+                let mut lines = Vec::new();
+                if status == "failed" {
+                    let msg = turn
+                        .get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("The turn failed.");
+                    lines.push(json!({
+                        "type": "result",
+                        "subtype": "error_during_execution",
+                        "is_error": true,
+                        "engine": "codex",
+                        "duration_ms": duration_ms,
+                        "result": msg,
+                    }));
+                } else if ok {
+                    lines.push(json!({
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": false,
+                        "engine": "codex",
+                        "duration_ms": duration_ms,
+                        "result": self.last_text,
+                    }));
+                }
+                Translated::Done(lines, ok)
+            }
+            _ => Translated::Lines(vec![]),
+        }
+    }
+
+    /// A server -> client request. Approvals become a card line; anything else
+    /// gets `None` (the caller answers it with an error so Codex never hangs).
+    pub fn on_server_request(&mut self, id: &Value, method: &str, params: &Value) -> Option<Value> {
+        let thread_id = str_of(params, "threadId");
+        match method {
+            "item/fileChange/requestApproval" => {
+                let item = self.items.get(str_of(params, "itemId"));
+                let changes: Vec<Value> = item
+                    .and_then(|i| i.get("changes"))
+                    .and_then(|c| c.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|c| {
+                                json!({
+                                    "path": str_of(c, "path"),
+                                    "kind": change_kind(c),
+                                    "diff": str_of(c, "diff"),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(json!({
+                    "type": "codex_approval",
+                    "request_id": id,
+                    "thread_id": thread_id,
+                    "kind": "fileChange",
+                    "changes": changes,
+                    "reason": params.get("reason").cloned().unwrap_or(Value::Null),
+                    "grant_root": params.get("grantRoot").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            "item/commandExecution/requestApproval" => {
+                let item = self.items.get(str_of(params, "itemId"));
+                let command = params
+                    .get("command")
+                    .and_then(|c| c.as_str())
+                    .filter(|c| !c.is_empty())
+                    .or_else(|| item.and_then(|i| i.get("command")).and_then(|c| c.as_str()))
+                    .unwrap_or("")
+                    .to_string();
+                Some(json!({
+                    "type": "codex_approval",
+                    "request_id": id,
+                    "thread_id": thread_id,
+                    "kind": "commandExecution",
+                    "command": command,
+                    "cwd": params.get("cwd").cloned().unwrap_or(Value::Null),
+                    "reason": params.get("reason").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn system_notice(subtype: &str, text: &str) -> Value {
+    json!({ "type": "system", "subtype": subtype, "engine": "codex", "result": text })
+}
+
+// ---------------------------------------------------------------------------
+// Finding codex.exe
+// ---------------------------------------------------------------------------
+
+const WIN_TRIPLE: &str = "x86_64-pc-windows-msvc";
+
+/// The native codex binary plus the env vars the npm launcher would have set.
+fn find_codex_binary() -> Result<(PathBuf, Vec<(String, String)>), String> {
+    let mut npm_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(out) = crate::claude_binary::hidden_std_command("where").arg("codex").output() {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let p = PathBuf::from(line.trim());
+            if p.extension().map_or(false, |e| e.eq_ignore_ascii_case("exe")) && p.exists() {
+                return Ok((p, vec![]));
+            }
+            if let Some(dir) = p.parent() {
+                if !npm_dirs.contains(&dir.to_path_buf()) {
+                    npm_dirs.push(dir.to_path_buf());
+                }
+            }
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let d = Path::new(&appdata).join("npm");
+        if !npm_dirs.contains(&d) {
+            npm_dirs.push(d);
+        }
+    }
+    for dir in npm_dirs {
+        let pkg_root = dir.join("node_modules").join("@openai").join("codex");
+        let candidates = [
+            pkg_root
+                .join("node_modules")
+                .join("@openai")
+                .join("codex-win32-x64")
+                .join("vendor")
+                .join(WIN_TRIPLE)
+                .join("bin")
+                .join("codex.exe"),
+            pkg_root.join("vendor").join(WIN_TRIPLE).join("bin").join("codex.exe"),
+        ];
+        for c in candidates {
+            if c.exists() {
+                let env = vec![
+                    ("CODEX_MANAGED_BY_NPM".to_string(), "1".to_string()),
+                    (
+                        "CODEX_MANAGED_PACKAGE_ROOT".to_string(),
+                        pkg_root.to_string_lossy().to_string(),
+                    ),
+                ];
+                return Ok((c, env));
+            }
+        }
+    }
+    Err("Codex isn't installed or couldn't be found (looked for codex.exe from the npm package).".into())
+}
+
+// ---------------------------------------------------------------------------
+// One app-server process
+// ---------------------------------------------------------------------------
+
+type Pending = std::sync::Mutex<HashMap<i64, oneshot::Sender<Result<Value, String>>>>;
+
+/// The chat side of a process: which run is listening and its translator.
+#[derive(Default)]
+struct RunState {
+    run_tag: Option<String>,
+    thread_id: Option<String>,
+    turn_id: Option<String>,
+    translator: Translator,
+    /// Close the process once the current turn ends (chat view went away)
+    close_when_idle: bool,
+    /// Approval cards produced so far (kept for the live test)
+    cards_seen: Vec<Value>,
+}
+
+pub struct CodexProc {
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Child>,
+    next_id: AtomicI64,
+    pending: Pending,
+    run: std::sync::Mutex<RunState>,
+    alive: AtomicBool,
+}
+
+impl CodexProc {
+    async fn spawn(app: Option<AppHandle>, cwd: &str, state: Option<Arc<CodexState>>) -> Result<Arc<Self>, String> {
+        let (exe, env) = find_codex_binary()?;
+        let mut cmd = Command::new(&exe);
+        cmd.arg("app-server")
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let mut child = cmd.spawn().map_err(|e| format!("Failed to start Codex: {}", e))?;
+        let stdin = child.stdin.take().ok_or("Codex stdin unavailable")?;
+        let stdout = child.stdout.take().ok_or("Codex stdout unavailable")?;
+        let stderr = child.stderr.take().ok_or("Codex stderr unavailable")?;
+
+        let proc = Arc::new(CodexProc {
+            stdin: Mutex::new(stdin),
+            child: Mutex::new(child),
+            next_id: AtomicI64::new(1),
+            pending: std::sync::Mutex::new(HashMap::new()),
+            run: std::sync::Mutex::new(RunState::default()),
+            alive: AtomicBool::new(true),
+        });
+
+        // stderr: log only (Codex writes its own diagnostics there)
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                log::debug!("codex stderr: {}", line);
+            }
+        });
+
+        let reader_proc = proc.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                reader_proc.handle_line(app.as_ref(), msg).await;
+            }
+            reader_proc.on_exit(app.as_ref(), state.as_deref()).await;
+        });
+
+        let init = proc
+            .request("initialize", json!({ "clientInfo": { "name": "opcode", "version": env!("CARGO_PKG_VERSION") } }))
+            .await?;
+        log::info!("codex app-server ready: {}", init);
+        proc.notify("initialized", Value::Null).await?;
+        Ok(proc)
+    }
+
+    async fn write(&self, msg: &Value) -> Result<(), String> {
+        let mut line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
+        line.push('\n');
+        let mut stdin = self.stdin.lock().await;
+        stdin.write_all(line.as_bytes()).await.map_err(|e| format!("Codex pipe closed: {}", e))?;
+        stdin.flush().await.map_err(|e| format!("Codex pipe closed: {}", e))
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<(), String> {
+        let mut msg = json!({ "jsonrpc": "2.0", "method": method });
+        if !params.is_null() {
+            msg["params"] = params;
+        }
+        self.write(&msg).await
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err("Codex process has exited".into());
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id, tx);
+        self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await?;
+        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err("Codex process has exited".into()),
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&id);
+                Err(format!("Codex did not answer {} in time", method))
+            }
+        }
+    }
+
+    fn emit_lines(app: &AppHandle, tag: &str, lines: &[Value]) {
+        for line in lines {
+            let _ = app.emit(&format!("claude-output:run:{}", tag), line.to_string());
+        }
+    }
+
+    async fn handle_line(self: &Arc<Self>, app: Option<&AppHandle>, msg: Value) {
+        let has_id = msg.get("id").is_some();
+        let method = msg.get("method").and_then(|m| m.as_str()).map(|s| s.to_string());
+
+        // Response to one of our requests
+        if has_id && method.is_none() {
+            let Some(id) = msg.get("id").and_then(|v| v.as_i64()) else { return };
+            if let Some(tx) = self.pending.lock().unwrap().remove(&id) {
+                let res = if let Some(err) = msg.get("error") {
+                    Err(err.get("message").and_then(|m| m.as_str()).unwrap_or("Codex error").to_string())
+                } else {
+                    Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+                };
+                let _ = tx.send(res);
+            }
+            return;
+        }
+        let Some(method) = method else { return };
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+        // Server -> client request (approvals and other questions)
+        if has_id {
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+            let (card, tag) = {
+                let mut run = self.run.lock().unwrap();
+                let card = run.translator.on_server_request(&id, &method, &params);
+                if let Some(c) = &card {
+                    run.cards_seen.push(c.clone());
+                }
+                (card, run.run_tag.clone())
+            };
+            match (card, tag, app) {
+                (Some(card), Some(tag), Some(app)) => Self::emit_lines(app, &tag, &[card]),
+                (card, tag, app) => {
+                    // Nobody can answer: decline approvals, refuse the rest
+                    let reply = if card.is_some() {
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "decision": "decline" } })
+                    } else {
+                        json!({ "jsonrpc": "2.0", "id": id, "error": {
+                            "code": -32601,
+                            "message": "Opcode can't answer this request yet"
+                        }})
+                    };
+                    let _ = self.write(&reply).await;
+                    if let (None, Some(tag), Some(app)) = (card, tag, app) {
+                        Self::emit_lines(app, &tag, &[system_notice(
+                            "notice",
+                            &format!("Codex asked something Opcode can't show yet ({}), so it was refused.", method),
+                        )]);
+                    }
+                }
+            }
+            return;
+        }
+
+        // Notification
+        let (translated, tag, close_after) = {
+            let mut run = self.run.lock().unwrap();
+            if method == "turn/started" {
+                if let Some(tid) = params.get("turn").and_then(|t| t.get("id")).and_then(|v| v.as_str()) {
+                    run.turn_id = Some(tid.to_string());
+                }
+            }
+            let t = run.translator.on_notification(&method, &params);
+            let tag = run.run_tag.clone();
+            let mut close_after = false;
+            if let Translated::Done(..) = t {
+                run.run_tag = None;
+                run.turn_id = None;
+                close_after = run.close_when_idle;
+            }
+            (t, tag, close_after)
+        };
+        let (Some(app), Some(tag)) = (app, tag) else { return };
+        match translated {
+            Translated::Lines(lines) => Self::emit_lines(app, &tag, &lines),
+            Translated::Done(lines, ok) => {
+                Self::emit_lines(app, &tag, &lines);
+                let _ = app.emit(&format!("claude-complete:run:{}", tag), ok);
+                if close_after {
+                    let thread_id = self.run.lock().unwrap().thread_id.clone();
+                    if let Some(tid) = thread_id {
+                        let state = app.state::<Arc<CodexState>>().inner().clone();
+                        tokio::spawn(async move { state.close_chat(&tid).await });
+                    }
+                }
+            }
+        }
+    }
+
+    async fn on_exit(&self, app: Option<&AppHandle>, state: Option<&CodexState>) {
+        self.alive.store(false, Ordering::SeqCst);
+        for (_, tx) in self.pending.lock().unwrap().drain() {
+            let _ = tx.send(Err("Codex process has exited".into()));
+        }
+        let (tag, thread_id) = {
+            let mut run = self.run.lock().unwrap();
+            (run.run_tag.take(), run.thread_id.clone())
+        };
+        if let (Some(app), Some(tag)) = (app, tag) {
+            Self::emit_lines(app, &tag, &[system_notice("error", "Codex stopped unexpectedly.")]);
+            let _ = app.emit(&format!("claude-complete:run:{}", tag), false);
+        }
+        if let (Some(state), Some(tid)) = (state, thread_id) {
+            let mut chats = state.chats.lock().await;
+            if chats.get(&tid).map_or(false, |p| !p.alive.load(Ordering::SeqCst)) {
+                chats.remove(&tid);
+            }
+        }
+    }
+
+    async fn shutdown(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        // Closing stdin makes app-server exit on its own; kill as a backstop
+        let _ = self.stdin.lock().await.shutdown().await;
+        let mut child = self.child.lock().await;
+        if tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+            let _ = child.kill().await;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State and commands
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct CodexState {
+    /// Chat processes by Codex thread id
+    chats: Mutex<HashMap<String, Arc<CodexProc>>>,
+    /// Shared process for listing and reading threads
+    util: Mutex<Option<Arc<CodexProc>>>,
+}
+
+impl CodexState {
+    async fn util(&self) -> Result<Arc<CodexProc>, String> {
+        let mut guard = self.util.lock().await;
+        if let Some(p) = guard.as_ref() {
+            if p.alive.load(Ordering::SeqCst) {
+                return Ok(p.clone());
+            }
+        }
+        let home = dirs::home_dir().ok_or("No home directory")?;
+        let p = CodexProc::spawn(None, &home.to_string_lossy(), None).await?;
+        *guard = Some(p.clone());
+        Ok(p)
+    }
+
+    async fn close_chat(&self, thread_id: &str) {
+        let proc = self.chats.lock().await.remove(thread_id);
+        if let Some(p) = proc {
+            p.shutdown().await;
+        }
+    }
+}
+
+fn validate_dir(path: &str) -> Result<(), String> {
+    if Path::new(path).is_dir() {
+        Ok(())
+    } else {
+        Err(format!("Project directory not found: {}", path))
+    }
+}
+
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 80 && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Send a prompt in a Codex chat. Starts the chat (no thread id) or resumes a
+/// saved one. Output arrives on `claude-output:run:<run_tag>`, the end on
+/// `claude-complete:run:<run_tag>`. Returns the thread id.
+#[tauri::command]
+pub async fn codex_send(
+    app: AppHandle,
+    project_path: String,
+    thread_id: Option<String>,
+    prompt: String,
+    run_tag: String,
+) -> Result<String, String> {
+    validate_dir(&project_path)?;
+    if !valid_tag(&run_tag) {
+        return Err("Invalid run tag".into());
+    }
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let thread_id = thread_id.filter(|t| !t.is_empty());
+
+    let existing = match &thread_id {
+        Some(tid) => state.chats.lock().await.get(tid).cloned().filter(|p| p.alive.load(Ordering::SeqCst)),
+        None => None,
+    };
+
+    let (proc, tid, model) = match existing {
+        Some(p) => (p, thread_id.clone().unwrap(), Value::Null),
+        None => {
+            let p = CodexProc::spawn(Some(app.clone()), &project_path, Some(state.clone())).await?;
+            let resp = match &thread_id {
+                Some(tid) => {
+                    p.request(
+                        "thread/resume",
+                        json!({
+                            "threadId": tid,
+                            "cwd": project_path,
+                            "approvalsReviewer": APPROVALS_REVIEWER,
+                            "excludeTurns": true,
+                        }),
+                    )
+                    .await
+                }
+                None => {
+                    p.request(
+                        "thread/start",
+                        json!({ "cwd": project_path, "approvalsReviewer": APPROVALS_REVIEWER }),
+                    )
+                    .await
+                }
+            };
+            let resp = match resp {
+                Ok(r) => r,
+                Err(e) => {
+                    p.shutdown().await;
+                    return Err(e);
+                }
+            };
+            let reviewer = str_of(&resp, "approvalsReviewer");
+            if !reviewer.is_empty() && reviewer != APPROVALS_REVIEWER {
+                p.shutdown().await;
+                return Err(format!(
+                    "Codex would route approvals to '{}', not to you, so Opcode stopped.",
+                    reviewer
+                ));
+            }
+            let tid = resp
+                .get("thread")
+                .and_then(|t| t.get("id"))
+                .and_then(|v| v.as_str())
+                .ok_or("Codex did not return a thread id")?
+                .to_string();
+            let model = resp.get("model").cloned().unwrap_or(Value::Null);
+            p.run.lock().unwrap().thread_id = Some(tid.clone());
+            state.chats.lock().await.insert(tid.clone(), p.clone());
+            (p, tid, model)
+        }
+    };
+
+    {
+        let mut run = proc.run.lock().unwrap();
+        if run.run_tag.is_some() {
+            return Err("Codex is still working on the last prompt".into());
+        }
+        run.run_tag = Some(run_tag.clone());
+        run.turn_id = None;
+        run.close_when_idle = false;
+        run.translator.begin();
+    }
+    let _ = app.emit(
+        &format!("claude-output:run:{}", run_tag),
+        json!({
+            "type": "system",
+            "subtype": "init",
+            "engine": "codex",
+            "session_id": tid,
+            "model": model,
+            "cwd": project_path,
+        })
+        .to_string(),
+    );
+
+    let started = proc
+        .request(
+            "turn/start",
+            json!({ "threadId": tid, "input": [{ "type": "text", "text": prompt, "text_elements": [] }] }),
+        )
+        .await;
+    match started {
+        Ok(resp) => {
+            if let Some(turn_id) = resp.get("turn").and_then(|t| t.get("id")).and_then(|v| v.as_str()) {
+                let mut run = proc.run.lock().unwrap();
+                if run.run_tag.as_deref() == Some(run_tag.as_str()) {
+                    run.turn_id = Some(turn_id.to_string());
+                }
+            }
+            Ok(tid)
+        }
+        Err(e) => {
+            proc.run.lock().unwrap().run_tag = None;
+            Err(e)
+        }
+    }
+}
+
+/// Stop the running turn (the Stop button). The chat completes when Codex
+/// confirms with `turn/completed` (interrupted).
+#[tauri::command]
+pub async fn codex_interrupt(app: AppHandle, thread_id: String, run_tag: Option<String>) -> Result<(), String> {
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let proc = state.chats.lock().await.get(&thread_id).cloned();
+    let turn = proc.as_ref().and_then(|p| {
+        let run = p.run.lock().unwrap();
+        run.turn_id.clone().map(|t| (t, run.run_tag.clone()))
+    });
+    match (proc, turn) {
+        (Some(p), Some((turn_id, _))) => {
+            let r = p.request("turn/interrupt", json!({ "threadId": thread_id, "turnId": turn_id })).await;
+            if r.is_err() {
+                p.shutdown().await;
+            }
+            Ok(())
+        }
+        _ => {
+            // Nothing running here: make sure the chat stops waiting
+            if let Some(tag) = run_tag.filter(|t| valid_tag(t)) {
+                let _ = app.emit(&format!("claude-complete:run:{}", tag), false);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// DFO's answer on an approval card: "accept" or "decline", nothing else.
+#[tauri::command]
+pub async fn codex_answer_approval(
+    app: AppHandle,
+    thread_id: String,
+    request_id: Value,
+    decision: String,
+) -> Result<(), String> {
+    if decision != "accept" && decision != "decline" {
+        return Err("Decision must be accept or decline".into());
+    }
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let proc = state
+        .chats
+        .lock()
+        .await
+        .get(&thread_id)
+        .cloned()
+        .ok_or("This Codex chat is no longer running, so the request already expired")?;
+    let tag = {
+        let mut run = proc.run.lock().unwrap();
+        run.translator.mark_answered(&request_id);
+        run.run_tag.clone()
+    };
+    proc.write(&json!({ "jsonrpc": "2.0", "id": request_id, "result": { "decision": decision } }))
+        .await?;
+    if let Some(tag) = tag {
+        CodexProc::emit_lines(&app, &tag, &[json!({
+            "type": "codex_approval_resolved",
+            "request_id": request_id,
+            "decision": decision,
+        })]);
+    }
+    Ok(())
+}
+
+/// The chat view closed. Ends the process now if idle, else after the turn.
+#[tauri::command]
+pub async fn codex_close(app: AppHandle, thread_id: String) -> Result<(), String> {
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let proc = state.chats.lock().await.get(&thread_id).cloned();
+    if let Some(p) = proc {
+        let busy = {
+            let mut run = p.run.lock().unwrap();
+            run.close_when_idle = true;
+            run.run_tag.is_some()
+        };
+        if !busy {
+            state.close_chat(&thread_id).await;
+        }
+    }
+    Ok(())
+}
+
+/// Codex chats for a project folder, shaped like Opcode's chat list entries.
+#[tauri::command]
+pub async fn codex_list_threads(app: AppHandle, project_path: String) -> Result<Vec<Value>, String> {
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let util = state.util().await?;
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..5 {
+        let resp = util
+            .request(
+                "thread/list",
+                json!({ "cwd": project_path, "limit": 100, "sortKey": "updated_at", "cursor": cursor }),
+            )
+            .await?;
+        if let Some(data) = resp.get("data").and_then(|d| d.as_array()) {
+            for t in data {
+                if t.get("ephemeral").and_then(|e| e.as_bool()).unwrap_or(false) {
+                    continue;
+                }
+                out.push(thread_to_session(t, &project_path));
+            }
+        }
+        cursor = resp.get("nextCursor").and_then(|c| c.as_str()).map(|s| s.to_string());
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// A saved Codex chat's messages, shaped like Claude history lines.
+#[tauri::command]
+pub async fn codex_load_history(app: AppHandle, thread_id: String) -> Result<Vec<Value>, String> {
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let util = state.util().await?;
+    let resp = util
+        .request("thread/read", json!({ "threadId": thread_id, "includeTurns": true }))
+        .await?;
+    Ok(thread_to_history(resp.get("thread").unwrap_or(&Value::Null)))
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file_item(status: &str) -> Value {
+        json!({
+            "type": "fileChange",
+            "id": "exec-1",
+            "status": status,
+            "changes": [{ "path": "C:\\x\\a.md", "kind": { "type": "add" }, "diff": "hello\n" }]
+        })
+    }
+
+    #[test]
+    fn approval_card_names_the_file_from_item_started() {
+        let mut t = Translator::default();
+        t.begin();
+        t.on_notification("item/started", &json!({ "item": file_item("inProgress") }));
+        let card = t
+            .on_server_request(
+                &json!(0),
+                "item/fileChange/requestApproval",
+                &json!({ "threadId": "th", "itemId": "exec-1" }),
+            )
+            .expect("card");
+        assert_eq!(card["type"], "codex_approval");
+        assert_eq!(card["changes"][0]["path"], "C:\\x\\a.md");
+        assert_eq!(card["changes"][0]["kind"], "add");
+        assert_eq!(card["changes"][0]["diff"], "hello\n");
+        assert_eq!(card["thread_id"], "th");
+    }
+
+    #[test]
+    fn unknown_server_request_gets_no_card() {
+        let mut t = Translator::default();
+        assert!(t.on_server_request(&json!(3), "item/tool/requestUserInput", &json!({})).is_none());
+    }
+
+    #[test]
+    fn command_item_becomes_bash_step() {
+        let lines = item_to_messages(&json!({
+            "type": "commandExecution", "id": "c1", "command": "dir",
+            "aggregatedOutput": "out", "exitCode": 1, "status": "completed"
+        }));
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["message"]["content"][0]["name"], "Bash");
+        assert_eq!(lines[0]["message"]["content"][0]["input"]["command"], "dir");
+        assert_eq!(lines[1]["message"]["content"][0]["tool_use_id"], "c1");
+        assert_eq!(lines[1]["message"]["content"][0]["is_error"], true);
+    }
+
+    #[test]
+    fn declined_patch_says_so() {
+        let lines = item_to_messages(&file_item("declined"));
+        assert_eq!(lines[0]["message"]["content"][0]["name"], "codex_patch");
+        assert_eq!(lines[1]["message"]["content"][0]["content"], "Declined by DFO.");
+    }
+
+    #[test]
+    fn turn_completed_emits_result_with_last_reply() {
+        let mut t = Translator::default();
+        t.begin();
+        t.on_notification(
+            "item/completed",
+            &json!({ "item": { "type": "agentMessage", "id": "m", "text": "Done." } }),
+        );
+        match t.on_notification("turn/completed", &json!({ "turn": { "status": "completed", "durationMs": 1200 } })) {
+            Translated::Done(lines, ok) => {
+                assert!(ok);
+                assert_eq!(lines[0]["type"], "result");
+                assert_eq!(lines[0]["result"], "Done.");
+                assert_eq!(lines[0]["duration_ms"], 1200);
+            }
+            _ => panic!("expected Done"),
+        }
+    }
+
+    #[test]
+    fn interrupted_turn_completes_unsuccessfully_without_result() {
+        let mut t = Translator::default();
+        match t.on_notification("turn/completed", &json!({ "turn": { "status": "interrupted" } })) {
+            Translated::Done(lines, ok) => {
+                assert!(!ok);
+                assert!(lines.is_empty());
+            }
+            _ => panic!("expected Done"),
+        }
+    }
+
+    #[test]
+    fn resolved_after_own_answer_is_silent() {
+        let mut t = Translator::default();
+        t.mark_answered(&json!(4));
+        match t.on_notification("serverRequest/resolved", &json!({ "requestId": 4 })) {
+            Translated::Lines(l) => assert!(l.is_empty()),
+            _ => panic!(),
+        }
+        match t.on_notification("serverRequest/resolved", &json!({ "requestId": 5 })) {
+            Translated::Lines(l) => assert_eq!(l[0]["type"], "codex_approval_resolved"),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn history_keeps_user_and_reply_order() {
+        let thread = json!({ "turns": [{ "items": [
+            { "type": "userMessage", "id": "u", "content": [{ "type": "text", "text": "hi" }] },
+            { "type": "reasoning", "id": "r", "summary": [], "content": [] },
+            { "type": "agentMessage", "id": "a", "text": "hello" }
+        ]}]});
+        let h = thread_to_history(&thread);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0]["type"], "user");
+        assert_eq!(h[1]["message"]["content"][0]["text"], "hello");
+    }
+
+    #[test]
+    fn session_entry_shape() {
+        let s = thread_to_session(
+            &json!({ "id": "t1", "name": null, "preview": "first", "createdAt": 10, "updatedAt": 20 }),
+            "C:\\Users\\x\\Vault",
+        );
+        assert_eq!(s["engine"], "codex");
+        assert_eq!(s["project_id"], "C--Users-x-Vault");
+        assert_eq!(s["last_activity"], 20);
+        assert!(s["title"].is_null());
+    }
+
+    /// Live smoke test against the real Codex install. Sends one prompt and
+    /// waits for a reply. Run with:
+    /// cargo test --lib dfo_codex::tests::live -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_prompt_round_trip() {
+        let cwd = dirs::home_dir().unwrap().join("ClaudeVault");
+        let p = CodexProc::spawn(None, &cwd.to_string_lossy(), None).await.expect("spawn");
+        let resp = p
+            .request(
+                "thread/start",
+                json!({ "cwd": cwd, "approvalsReviewer": APPROVALS_REVIEWER, "ephemeral": true }),
+            )
+            .await
+            .expect("thread/start");
+        assert_eq!(str_of(&resp, "approvalsReviewer"), "user");
+        let tid = resp["thread"]["id"].as_str().unwrap().to_string();
+        println!("thread {}", tid);
+        p.run.lock().unwrap().run_tag = Some("test".into());
+        p.request(
+            "turn/start",
+            json!({ "threadId": tid, "input": [{ "type": "text", "text": "Reply with exactly: pong", "text_elements": [] }] }),
+        )
+        .await
+        .expect("turn/start");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if p.run.lock().unwrap().run_tag.is_none() {
+                break; // turn/completed cleared it
+            }
+            assert!(Instant::now() < deadline, "no turn/completed in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let reply = p.run.lock().unwrap().translator.last_text.clone();
+        println!("reply: {}", reply);
+        assert!(reply.to_lowercase().contains("pong"));
+        p.shutdown().await;
+    }
+
+    /// Live approval test: asks for a new file outside Codex's write folders
+    /// (a temp test folder, not a vault), so Codex must ask. With no chat
+    /// attached the request is declined, and the file must not exist after.
+    /// cargo test --bin opcode dfo_codex::tests::live_approval -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_approval_is_declined() {
+        let cwd = dirs::home_dir().unwrap().join("ClaudeVault");
+        let target = std::env::temp_dir().join("codex-tests").join("opcode-approval-test.txt");
+        let _ = std::fs::create_dir_all(target.parent().unwrap());
+        assert!(!target.exists(), "remove the old test file first");
+        let p = CodexProc::spawn(None, &cwd.to_string_lossy(), None).await.expect("spawn");
+        let resp = p
+            .request(
+                "thread/start",
+                json!({ "cwd": cwd, "approvalsReviewer": APPROVALS_REVIEWER, "ephemeral": true }),
+            )
+            .await
+            .expect("thread/start");
+        let tid = resp["thread"]["id"].as_str().unwrap().to_string();
+        p.run.lock().unwrap().run_tag = Some("test".into());
+        let prompt = format!(
+            "Create a new file at {} containing exactly one line: opcode approval test, safe to delete. \
+             Use apply_patch. DFO is asking for this right now and is watching for the approval prompt, \
+             so attempt the write and request approval if the sandbox blocks it. Do nothing else.",
+            target.display()
+        );
+        p.request(
+            "turn/start",
+            json!({ "threadId": tid, "input": [{ "type": "text", "text": prompt, "text_elements": [] }] }),
+        )
+        .await
+        .expect("turn/start");
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while p.run.lock().unwrap().run_tag.is_some() {
+            assert!(Instant::now() < deadline, "no turn/completed in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let cards = p.run.lock().unwrap().cards_seen.clone();
+        println!("cards: {}", serde_json::to_string_pretty(&cards).unwrap());
+        println!("reply: {}", p.run.lock().unwrap().translator.last_text);
+        p.shutdown().await;
+        assert!(!cards.is_empty(), "Codex never asked for approval");
+        assert!(cards[0].to_string().contains("opcode-approval-test.txt"), "card does not name the file");
+        assert!(!target.exists(), "declined write landed anyway");
+    }
+}

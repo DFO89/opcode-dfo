@@ -147,6 +147,9 @@ fn main() {
             // Initialize Claude process state
             app.manage(ClaudeProcessState::default());
 
+            // DFO fork: Codex chat processes (one app-server per Codex chat)
+            app.manage(std::sync::Arc::new(commands::dfo_codex::CodexState::default()));
+
             // Apply window vibrancy with rounded corners on macOS
             #[cfg(target_os = "macos")]
             {
@@ -305,6 +308,13 @@ fn main() {
             commands::dfo_search::search_chat_text,
             commands::dfo_links::open_external_url,
             commands::dfo_attachments::save_pasted_image,
+            // DFO: Codex engine
+            commands::dfo_codex::codex_send,
+            commands::dfo_codex::codex_interrupt,
+            commands::dfo_codex::codex_answer_approval,
+            commands::dfo_codex::codex_close,
+            commands::dfo_codex::codex_list_threads,
+            commands::dfo_codex::codex_load_history,
             // Proxy Settings
             get_proxy_settings,
             save_proxy_settings,
