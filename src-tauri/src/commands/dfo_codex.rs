@@ -87,13 +87,23 @@ fn quick_workspace(app: &AppHandle, project_path: &str) -> Result<String, String
     Ok(dir.to_string_lossy().into_owned())
 }
 
-/// thread/start or thread/resume params. Quick chats add the lighter setup.
-pub fn thread_params(mut params: Value, quick: bool, starting: bool) -> Value {
+/// DFO fork (12.31.26): a Quick chat starts in its own empty folder, so it
+/// needs telling where the project's files are (Proposed wording, added after
+/// DFO's rules block, which stays as written).
+const QUICK_PROJECT_TEMPLATE: &str = "Your working folder is an empty scratch folder. DFO's project folder is {PROJECT}: when he names a note or file, look for it there and use full paths.";
+
+pub fn quick_instructions(project_path: &str) -> String {
+    format!("{}\n\n{}", quick_rules(), QUICK_PROJECT_TEMPLATE.replace("{PROJECT}", project_path))
+}
+
+/// thread/start or thread/resume params. Quick chats add the lighter setup;
+/// `project_path` is the project the chat belongs to (not its working folder).
+pub fn thread_params(mut params: Value, quick: bool, starting: bool, project_path: &str) -> Value {
     params["approvalsReviewer"] = json!(APPROVALS_REVIEWER);
     if quick {
         params["model"] = json!(QUICK_MODEL);
         params["config"] = json!({ "project_doc_max_bytes": 0 });
-        params["developerInstructions"] = json!(quick_rules());
+        params["developerInstructions"] = json!(quick_instructions(project_path));
         if starting {
             params["threadSource"] = json!(QUICK_SOURCE);
         }
@@ -1000,12 +1010,12 @@ pub async fn codex_send(
                 Some(tid) => {
                     p.request(
                         "thread/resume",
-                        thread_params(json!({ "threadId": tid, "cwd": cwd, "excludeTurns": true }), quick, false),
+                        thread_params(json!({ "threadId": tid, "cwd": cwd, "excludeTurns": true }), quick, false, &project_path),
                     )
                     .await
                 }
                 None => {
-                    p.request("thread/start", thread_params(json!({ "cwd": cwd }), quick, true))
+                    p.request("thread/start", thread_params(json!({ "cwd": cwd }), quick, true, &project_path))
                         .await
                 }
             };
@@ -1177,6 +1187,33 @@ pub async fn codex_close(app: AppHandle, thread_id: String) -> Result<(), String
     Ok(())
 }
 
+/// A Codex thread id as Codex hands them out (a UUID)
+fn valid_thread_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// DFO fork (12.31.26): permanently delete a Codex or Quick chat (the Chats
+/// list's trash icon, behind its confirm box). Refused while a reply runs.
+/// An idle open chat's process is ended first, since Codex won't delete a
+/// thread another process still has open. Gone from `codex resume` too.
+#[tauri::command]
+pub async fn codex_delete_thread(app: AppHandle, thread_id: String) -> Result<(), String> {
+    if !valid_thread_id(&thread_id) {
+        return Err("Invalid Codex chat id".into());
+    }
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let open = state.chats.lock().await.get(&thread_id).cloned();
+    if let Some(p) = open {
+        if p.run.lock().unwrap().run_tag.is_some() {
+            return Err("This chat is running right now. Stop it before deleting it.".into());
+        }
+        state.close_chat(&thread_id).await;
+    }
+    let util = state.util().await?;
+    util.request("thread/delete", json!({ "threadId": thread_id })).await?;
+    Ok(())
+}
+
 /// Codex chats for a project folder, shaped like Opcode's chat list entries.
 #[tauri::command]
 pub async fn codex_list_threads(app: AppHandle, project_path: String) -> Result<Vec<Value>, String> {
@@ -1317,21 +1354,32 @@ mod tests {
 
     #[test]
     fn quick_thread_drops_project_docs_and_keeps_user_approvals() {
-        let start = thread_params(json!({ "cwd": "x" }), true, true);
+        let start = thread_params(json!({ "cwd": "x" }), true, true, r"C:\Users\x\ClaudeVault");
         assert_eq!(start["approvalsReviewer"], "user");
         assert_eq!(start["model"], QUICK_MODEL);
         assert_eq!(start["config"]["project_doc_max_bytes"], 0);
-        assert_eq!(start["developerInstructions"], quick_rules());
+        let dev = start["developerInstructions"].as_str().unwrap();
+        assert!(dev.starts_with(&quick_rules()), "DFO's rules block stays first, as written");
+        assert!(dev.contains(r"project folder is C:\Users\x\ClaudeVault"));
+        assert!(!dev.contains("{PROJECT}"));
         assert!(!quick_rules().contains("{BASTION}"));
         assert!(quick_rules().contains("Bastion_R_Local) is read-only"));
         assert_eq!(start["threadSource"], QUICK_SOURCE);
         assert!(start.get("sandbox").is_none(), "sandbox stays the profile's");
-        let resume = thread_params(json!({ "threadId": "t" }), true, false);
+        let resume = thread_params(json!({ "threadId": "t" }), true, false, "p");
         assert_eq!(resume["config"]["project_doc_max_bytes"], 0);
         assert!(resume.get("threadSource").is_none());
         // A normal Codex chat is unchanged
-        let normal = thread_params(json!({ "cwd": "x" }), false, true);
+        let normal = thread_params(json!({ "cwd": "x" }), false, true, "p");
         assert_eq!(normal, json!({ "cwd": "x", "approvalsReviewer": "user" }));
+    }
+
+    #[test]
+    fn thread_ids_are_checked_before_delete() {
+        assert!(valid_thread_id("01a2cdc3-15be-71e3-9073-e4c343223d51"));
+        assert!(!valid_thread_id(""));
+        assert!(!valid_thread_id("../x"));
+        assert!(!valid_thread_id("abc def"));
     }
 
     #[test]
@@ -1583,6 +1631,48 @@ mod tests {
         p.shutdown().await;
     }
 
+    /// Live: a Quick chat knows the project folder, and thread/delete takes it
+    /// off the folder's list
+    #[tokio::test]
+    #[ignore]
+    async fn live_quick_project_path_and_delete() {
+        let dir = std::env::temp_dir().join("codex-tests").join(QUICK_DIR).join("delete-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let project = r"C:\Users\test\ProjectVault";
+        let p = CodexProc::spawn(None, &cwd, None).await.expect("spawn");
+        let resp = p
+            .request("thread/start", thread_params(json!({ "cwd": cwd }), true, true, project))
+            .await
+            .expect("thread/start");
+        let tid = resp["thread"]["id"].as_str().unwrap().to_string();
+        p.run.lock().unwrap().run_tag = Some("test".into());
+        p.request(
+            "turn/start",
+            turn_params(&tid, "Without using any tools, reply with only the full path of DFO's project folder.", None, true),
+        )
+        .await
+        .expect("turn/start");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while p.run.lock().unwrap().run_tag.is_some() {
+            assert!(Instant::now() < deadline, "no turn/completed in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let reply = p.run.lock().unwrap().translator.last_text.clone();
+        println!("project folder reply: {}", reply);
+        assert!(reply.contains("ProjectVault"));
+        p.shutdown().await;
+        let util = CodexProc::spawn(None, &cwd, None).await.expect("spawn util");
+        assert!(list_threads_in(&util, &cwd).await.unwrap().iter().any(|t| str_of(t, "id") == tid));
+        util.request("thread/delete", json!({ "threadId": tid })).await.expect("thread/delete");
+        let after = list_threads_in(&util, &cwd).await.unwrap();
+        println!("listed after delete: {}", after.len());
+        assert!(!after.iter().any(|t| str_of(t, "id") == tid), "deleted chat still listed");
+        let read = util.request("thread/read", json!({ "threadId": tid, "includeTurns": false })).await;
+        println!("thread/read after delete: {:?}", read.err());
+        util.shutdown().await;
+    }
+
     /// Live: a Quick chat in its own empty folder starts fast, replies, and
     /// `thread/list` by that folder finds it (how the Chats list shows it)
     #[tokio::test]
@@ -1597,7 +1687,7 @@ mod tests {
         let p = CodexProc::spawn(None, &cwd, None).await.expect("spawn");
         let t0 = Instant::now();
         let resp = p
-            .request("thread/start", thread_params(json!({ "cwd": cwd }), true, true))
+            .request("thread/start", thread_params(json!({ "cwd": cwd }), true, true, r"C:\Users\test\ClaudeVault"))
             .await
             .expect("thread/start");
         println!("thread start: {:.1}s", t0.elapsed().as_secs_f64());
@@ -1623,7 +1713,7 @@ mod tests {
         p.shutdown().await;
         let p2 = CodexProc::spawn(None, &cwd, None).await.expect("spawn 2");
         let r = p2
-            .request("thread/resume", thread_params(json!({ "threadId": tid, "cwd": cwd, "excludeTurns": true }), true, false))
+            .request("thread/resume", thread_params(json!({ "threadId": tid, "cwd": cwd, "excludeTurns": true }), true, false, r"C:\Users\test\ClaudeVault"))
             .await
             .expect("thread/resume");
         assert_eq!(r["approvalsReviewer"], "user");
@@ -1637,7 +1727,7 @@ mod tests {
     async fn live_quick_chat() {
         let cwd = dirs::home_dir().unwrap().join("ClaudeVault");
         let p = CodexProc::spawn(None, &cwd.to_string_lossy(), None).await.expect("spawn");
-        let mut params = thread_params(json!({ "cwd": cwd }), true, true);
+        let mut params = thread_params(json!({ "cwd": cwd }), true, true, &cwd.to_string_lossy());
         params["ephemeral"] = json!(true);
         let resp = p.request("thread/start", params).await.expect("thread/start");
         println!("model: {}", resp["model"]);

@@ -315,6 +315,7 @@ fn main() {
             commands::dfo_codex::codex_interrupt,
             commands::dfo_codex::codex_answer_approval,
             commands::dfo_codex::codex_close,
+            commands::dfo_codex::codex_delete_thread,
             commands::dfo_codex::codex_list_threads,
             commands::dfo_codex::codex_load_history,
             commands::dfo_codex::codex_read_rate_limits,

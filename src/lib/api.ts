@@ -1170,6 +1170,11 @@ export const api = {
     return apiCall("codex_close", { threadId });
   },
 
+  /** DFO fork (12.31.26): permanently delete a Codex or Quick chat */
+  async codexDeleteThread(threadId: string): Promise<void> {
+    return apiCall("codex_delete_thread", { threadId });
+  },
+
   /** Codex chats for a project folder, as chat list entries */
   async codexListThreads(projectPath: string): Promise<Session[]> {
     return apiCall<Session[]>("codex_list_threads", { projectPath });

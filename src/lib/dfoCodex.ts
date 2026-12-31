@@ -71,6 +71,16 @@ export function rememberQuickThread(threadId: string) {
   }
 }
 export const isQuickThread = (threadId: string): boolean => readQuickThreads().includes(threadId);
+/** A deleted Quick chat's id comes off the saved list */
+export function forgetQuickThread(threadId: string) {
+  const list = readQuickThreads();
+  if (!list.includes(threadId)) return;
+  try {
+    localStorage.setItem(QUICK_THREADS_KEY, JSON.stringify(list.filter((id) => id !== threadId)));
+  } catch {
+    /* ignore */
+  }
+}
 
 /** A Codex model the picker can offer (from Codex's own `model/list`) */
 export interface CodexModel {
