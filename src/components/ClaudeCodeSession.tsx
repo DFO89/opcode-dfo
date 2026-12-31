@@ -36,6 +36,7 @@ import type { ClaudeStreamMessage } from "./AgentExecution";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTrackEvent, useComponentMetrics, useWorkflowTracking } from "@/hooks";
 import { SessionPersistenceService } from "@/services/sessionPersistence";
+import { customIdOf, isCustomEngine } from "@/lib/dfoEngines";
 import { cliModel, engineLabel, engineOfModel, engineOfSession, modelOfEngine, promptModelLabel, rememberQuickThread, runsOnCodex, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
 import { ChatFindBar } from "./claude-code-session/ChatFindBar";
 import {
@@ -673,9 +674,11 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       
       const sessionEngine = engineOfSession(session);
       const isCodex = runsOnCodex(sessionEngine);
-      const history = isCodex
-        ? await api.codexLoadHistory(session.id)
-        : await api.loadSessionHistory(session.id, session.project_id);
+      const history = isCustomEngine(sessionEngine)
+        ? await api.engineChatHistory(session.id)
+        : isCodex
+          ? await api.codexLoadHistory(session.id)
+          : await api.loadSessionHistory(session.id, session.project_id);
       
       // Save session data for restoration
       if (history && history.length > 0) {
@@ -685,7 +688,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           session.project_path,
           history.length,
           undefined,
-          isCodex ? sessionEngine : undefined
+          sessionEngine !== "claude" ? sessionEngine : undefined
         );
       }
       
@@ -716,7 +719,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
 
   const checkForActiveSession = async () => {
     // If we have a session prop, check if it's still active (Claude only)
-    if (session && !runsOnCodex(engineOfSession(session))) {
+    if (session && engineOfSession(session) === "claude") {
       try {
         const activeSessions = await api.listRunningClaudeSessions();
         const activeSession = activeSessions.find((s: any) => {
@@ -835,7 +838,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       chatEngineRef.current = engine;
       setChatEngine(engine);
     }
-    if (engine === "claude" && (model === "codex" || model === "quick")) model = "opus"; // never reaches Claude as a model
+    if (engine === "claude" && (model === "codex" || model === "quick" || isCustomEngine(model))) model = "opus"; // never reaches Claude as a model
 
     try {
       setIsLoading(true);
@@ -908,7 +911,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                   projectPath,
                   messages.length,
                   undefined,
-                  runsOnCodex(engine) ? engine : undefined
+                  engine !== "claude" ? engine : undefined
                 );
               }
             }
@@ -1085,7 +1088,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
             });
           }
 
-          if (effectiveSession && success && !runsOnCodex(engine)) {
+          if (effectiveSession && success && engine === "claude") {
             try {
               const settings = await api.getCheckpointSettings(
                 effectiveSession.id,
@@ -1193,7 +1196,13 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         });
 
         // Execute the appropriate command
-        if (runsOnCodex(engine)) {
+        if (isCustomEngine(engine)) {
+          // DFO fork (12.31.26): an engine from Settings > Engines. Same run
+          // channels; the chat id comes back in the init line and here.
+          setIsFirstPrompt(false);
+          const chatId = currentSessionId || effectiveSession?.id || null;
+          await api.engineSend(customIdOf(engine), projectPath, chatId, prompt, runTagRef.current ?? runTag, codexModel);
+        } else if (runsOnCodex(engine)) {
           // DFO fork: Codex chat (full or Quick). Same run channels; the thread
           // id comes back in the init line and as the return value.
           setIsFirstPrompt(false);
@@ -1356,7 +1365,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       const sessionStartTime = messages.length > 0 ? messages[0].timestamp || Date.now() : Date.now();
       const duration = Date.now() - sessionStartTime;
       
-      if (runsOnCodex(chatEngineRef.current)) {
+      if (isCustomEngine(chatEngineRef.current)) {
+        if (runTagRef.current) await api.engineInterrupt(runTagRef.current);
+      } else if (runsOnCodex(chatEngineRef.current)) {
         await api.codexInterrupt(claudeSessionId, runTagRef.current ?? undefined);
       } else {
         await api.cancelClaudeExecution(claudeSessionId, runTagRef.current ?? undefined);
@@ -1559,6 +1570,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       // DFO fork: end this chat's Codex process (after its turn, if one runs)
       if (runsOnCodex(chatEngineRef.current) && effectiveSession?.id) {
         api.codexClose(effectiveSession.id).catch(() => {});
+      }
+      if (isCustomEngine(chatEngineRef.current) && effectiveSession?.id) {
+        api.engineClose(effectiveSession.id).catch(() => {});
       }
       isListeningRef.current = false;
       
@@ -1967,7 +1981,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
               }
               extraMenuItems={
                 <>
-                  {effectiveSession && !runsOnCodex(chatEngine) && (
+                  {effectiveSession && chatEngine === "claude" && (
                     <TooltipSimple content="Session Timeline" side="top">
                       <motion.div
                         whileTap={{ scale: 0.97 }}

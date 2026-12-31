@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Send,
@@ -39,6 +39,32 @@ import {
   type CodexModel,
   type PromptModel,
 } from "@/lib/dfoCodex";
+import {
+  cachedCustomEngines,
+  customEngineId,
+  customIdOf,
+  isCustomEngine,
+  onEnginesChanged,
+  type CustomEngine,
+} from "@/lib/dfoEngines";
+import { apiCall } from "@/lib/apiAdapter";
+
+// DFO fork (12.31.26): the model last picked for each custom engine
+const engineModelKey = (id: string) => `opcode.engineModel.${id}`;
+const readEngineModel = (id: string): string | null => {
+  try {
+    return localStorage.getItem(engineModelKey(id)) || null;
+  } catch {
+    return null;
+  }
+};
+const storeEngineModel = (id: string, model: string) => {
+  try {
+    localStorage.setItem(engineModelKey(id), model);
+  } catch {
+    /* ignore */
+  }
+};
 
 interface FloatingPromptInputProps {
   /**
@@ -318,8 +344,58 @@ const FloatingPromptInputInner = (
       : codexModels.some((m) => m.model === codexModel)
         ? codexModel
         : codexDefault;
-  const pickerEntries: Model[] = codexModels.length === 0
-    ? MODELS.map((m) => ({ ...m, key: m.id }))
+  // DFO fork (12.31.26): custom engines from Settings > Engines. A chat
+  // model server lists its models; each becomes a picker entry.
+  const [customEngines, setCustomEngines] = useState<CustomEngine[]>(cachedCustomEngines);
+  const [customModelLists, setCustomModelLists] = useState<Record<string, string[]>>({});
+  const [customPicks, setCustomPicks] = useState<Record<string, string>>({});
+  useEffect(() => onEnginesChanged(() => setCustomEngines(cachedCustomEngines())), []);
+  const refreshCustomModels = useCallback(() => {
+    for (const e of cachedCustomEngines()) {
+      if (e.kind !== "openai") continue;
+      apiCall<string[]>("engine_list_models", { engineId: e.id })
+        .then((list) => setCustomModelLists((m) => ({ ...m, [e.id]: list })))
+        .catch(() => setCustomModelLists((m) => ({ ...m, [e.id]: [] })));
+    }
+  }, []);
+  useEffect(() => {
+    refreshCustomModels();
+  }, [customEngines, refreshCustomModels]);
+  /** The model a custom engine's prompt uses: the pick if offered, else the last one, else the first listed */
+  const customModelFor = (id: string): string | null => {
+    const list = customModelLists[id] ?? [];
+    const pick = customPicks[id] ?? readEngineModel(id);
+    if (pick && (list.length === 0 || list.includes(pick))) return pick;
+    return list[0] ?? null;
+  };
+  const customEntries: Model[] = customEngines.flatMap((e): Model[] => {
+    const id = customEngineId(e.id);
+    const base = {
+      id,
+      icon: <Zap className="h-3.5 w-3.5" />,
+      color: e.kind === "acp" ? "text-violet-500" : "text-slate-400",
+    };
+    const models = e.kind === "openai" ? customModelLists[e.id] ?? [] : [];
+    if (models.length === 0) {
+      return [{
+        ...base,
+        key: id,
+        name: e.name,
+        description: e.kind === "acp" ? "Agent (ACP): works on files, writes go through Opcode's check" : "Chat model: no file or shell access",
+        shortName: e.name.slice(0, 10),
+      }];
+    }
+    return models.map((m) => ({
+      ...base,
+      key: `${id}:${m}`,
+      codexModel: m,
+      name: `${e.name} · ${m}`,
+      description: "Chat model: no file or shell access",
+      shortName: m.slice(0, 12),
+    }));
+  });
+  const pickerEntries: Model[] = (codexModels.length === 0
+    ? MODELS.map((m): Model => ({ ...m, key: m.id }))
     : [
         ...MODELS.filter((m) => m.id !== "codex" && m.id !== "quick").map((m) => ({ ...m, key: m.id })),
         ...codexModels.map((m) => ({
@@ -336,9 +412,15 @@ const FloatingPromptInputInner = (
           color: "text-emerald-500",
         })),
         ...MODELS.filter((m) => m.id === "quick").map((m) => ({ ...m, key: m.id })),
-      ];
+      ] as Model[]).concat(customEntries);
   const isSelectedEntry = (entry: Model) =>
-    entry.id === selectedModel && (entry.id !== "codex" || !entry.codexModel || entry.codexModel === effectiveCodexModel);
+    entry.id === selectedModel &&
+    (isCustomEngine(entry.id)
+      ? !entry.codexModel || entry.codexModel === customModelFor(customIdOf(entry.id))
+      : entry.id !== "codex" || !entry.codexModel || entry.codexModel === effectiveCodexModel);
+  // The engine's own model for the next prompt: a Codex slug, a custom engine's model, or null
+  const engineSubModel: string | null =
+    selectedModel === "codex" ? effectiveCodexModel : isCustomEngine(selectedModel) ? customModelFor(customIdOf(selectedModel)) : null;
   // DFO fork: a started chat keeps its engine; the other engine means a fresh chat.
   // Switching between Codex models stays in the chat (Codex allows it per turn).
   const pickModel = (entry: Model) => {
@@ -346,6 +428,12 @@ const FloatingPromptInputInner = (
     if (entry.id === "codex" && entry.codexModel) {
       setCodexModel(entry.codexModel);
       storeLastCodexModel(entry.codexModel); // a fresh chat from the switch box uses it too
+    }
+    if (isCustomEngine(entry.id) && entry.codexModel) {
+      const cid = customIdOf(entry.id);
+      const m = entry.codexModel;
+      setCustomPicks((p) => ({ ...p, [cid]: m }));
+      storeEngineModel(cid, m);
     }
     if (lockedEngine && engineOfModel(entry.id) !== lockedEngine) {
       onSwitchEngine?.(entry.id);
@@ -357,11 +445,16 @@ const FloatingPromptInputInner = (
   useEffect(() => {
     if (lockedEngine === "codex" && selectedModel !== "codex") setSelectedModel("codex");
     if (lockedEngine === "quick" && selectedModel !== "quick") setSelectedModel("quick");
-    if (lockedEngine === "claude" && (selectedModel === "codex" || selectedModel === "quick")) setSelectedModel("opus");
+    if (lockedEngine === "claude" && (selectedModel === "codex" || selectedModel === "quick" || isCustomEngine(selectedModel))) setSelectedModel("opus");
+    if (isCustomEngine(lockedEngine) && selectedModel !== lockedEngine) setSelectedModel(lockedEngine);
   }, [lockedEngine]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedThinkingMode, setSelectedThinkingMode] = useState<ThinkingMode>("auto");
   const [isExpanded, setIsExpanded] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  // A local server may have loaded a new model since: re-list when the picker opens
+  useEffect(() => {
+    if (modelPickerOpen) refreshCustomModels();
+  }, [modelPickerOpen, refreshCustomModels]);
   // DFO fork (12.30.26): Send to ChatGPT. The text is fixed when the button is
   // pressed: the chat highlight if there is one, else the prompt box.
   const [chatGptOpen, setChatGptOpen] = useState(false);
@@ -449,8 +542,8 @@ const FloatingPromptInputInner = (
     onModelChange?.(selectedModel);
   }, [selectedModel, onModelChange]);
   useEffect(() => {
-    onCodexModelChange?.(effectiveCodexModel);
-  }, [effectiveCodexModel, onCodexModelChange]);
+    onCodexModelChange?.(engineSubModel);
+  }, [engineSubModel, onCodexModelChange]);
 
   // Expose a method to add images programmatically
   React.useImperativeHandle(
@@ -1005,7 +1098,7 @@ const FloatingPromptInputInner = (
         finalPrompt = `${finalPrompt}.\n\n${thinkingMode.phrase}.`;
       }
 
-      onSend(finalPrompt, selectedModel, selectedModel === "codex" ? effectiveCodexModel : null);
+      onSend(finalPrompt, selectedModel, engineSubModel);
       setPrompt("");
       setCommandChip(null);
       setEmbeddedImages([]);

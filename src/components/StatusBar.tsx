@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { runsOnCodex, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
+import { engineInfo, isCustomEngine } from "@/lib/dfoEngines";
 import { api } from "@/lib/api";
 import { listen } from "@/lib/tauriEvents";
 import { Cpu, Gauge } from "lucide-react";
@@ -499,7 +500,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const [, setTick] = useState(0);
   // Quick chats are Codex too: same account, same Codex plan limits
   const isCodex = runsOnCodex(engine);
-  const sessionPlan = useMemo(() => (isCodex ? null : latestPlanUsage(messages)), [messages, isCodex]);
+  // DFO fork (12.31.26): custom engines have no plan limits to show
+  const isCustom = isCustomEngine(engine);
+  const sessionPlan = useMemo(() => (isCodex || isCustom ? null : latestPlanUsage(messages)), [messages, isCodex, isCustom]);
   const sessionPlanJson = sessionPlan ? JSON.stringify(sessionPlan) : null;
   const lastStoredPlanRef = useRef<string | null>(null);
   useEffect(() => {
@@ -574,11 +577,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const warn = percent > WARN_PERCENT;
 
   // DFO fork: in a Codex chat the "model" is the picked Codex model, not "Codex"
-  const nextModel: string = isCodex ? codexModel ?? selectedModel : selectedModel;
+  const nextModel: string = isCodex ? codexModel ?? selectedModel : isCustom ? codexModel ?? engineInfo(engine).label : selectedModel;
   const displayModel =
     formatModelName(modelInUse) ?? formatModelName(nextModel) ?? nextModel;
   const inUseFamily = modelInUse ? modelFamily(modelInUse) : null;
-  const nextDiffers = isCodex
+  const nextDiffers = isCodex || isCustom
     ? !!modelInUse && !!codexModel && modelKey(modelInUse) !== modelKey(codexModel)
     : !!inUseFamily && inUseFamily !== selectedModel;
 
@@ -673,10 +676,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <span className="opacity-70 cursor-default whitespace-nowrap">Codex limits: no reading yet</span>
         </TooltipSimple>
       )}
-      {planUsage?.fiveHour && (
+      {!isCustom && planUsage?.fiveHour && (
         <PlanMeter label="5h" longLabel={isCodex ? "Codex 5-hour limit" : "5-hour session limit"} window={planUsage.fiveHour} seenAt={planUsage.seenAt} hudLabel="HP" hudKind="hp" />
       )}
-      {planUsage?.sevenDay && (
+      {!isCustom && planUsage?.sevenDay && (
         <PlanMeter label="Week" longLabel={isCodex ? "Codex weekly limit" : "Weekly limit"} window={planUsage.sevenDay} seenAt={planUsage.seenAt} hudLabel="EN" hudKind="en" />
       )}
 

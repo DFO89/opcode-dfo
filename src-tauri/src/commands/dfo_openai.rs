@@ -57,3 +57,279 @@ pub async fn list_models(e: &EngineEntry) -> Result<Vec<String>, String> {
     let body: Value = resp.json().await.map_err(|err| format!("The server's model list wasn't JSON: {}", err))?;
     Ok(model_ids(&body))
 }
+
+// ---------------------------------------------------------------------------
+// Streaming a reply (POST {base}/chat/completions, stream: true)
+// ---------------------------------------------------------------------------
+
+use super::dfo_engine_chats::{self as chats, EngineChat, Turn};
+use serde_json::json;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+use tokio::sync::Notify;
+
+/// What one server-sent-events line carried
+#[derive(Debug, PartialEq)]
+pub enum Sse {
+    Text(String),
+    Thinking(String),
+    Done,
+    Error(String),
+}
+
+/// Pull every complete `data:` line out of `buf` (keeps a partial line).
+/// Reasoning arrives as `reasoning_content` (llama-server, LM Studio) or
+/// `reasoning` (Ollama).
+pub fn drain_sse(buf: &mut String) -> Vec<Sse> {
+    let mut out = Vec::new();
+    while let Some(nl) = buf.find('\n') {
+        let line: String = buf.drain(..=nl).collect();
+        let line = line.trim();
+        let Some(data) = line.strip_prefix("data:") else { continue };
+        let data = data.trim();
+        if data == "[DONE]" {
+            out.push(Sse::Done);
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+        if let Some(err) = v.get("error") {
+            let msg = err.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()).unwrap_or_else(|| err.to_string());
+            out.push(Sse::Error(msg));
+            continue;
+        }
+        let Some(delta) = v.pointer("/choices/0/delta") else { continue };
+        for key in ["reasoning_content", "reasoning"] {
+            if let Some(s) = delta.get(key).and_then(|x| x.as_str()) {
+                if !s.is_empty() {
+                    out.push(Sse::Thinking(s.to_string()));
+                }
+            }
+        }
+        if let Some(s) = delta.get("content").and_then(|x| x.as_str()) {
+            if !s.is_empty() {
+                out.push(Sse::Text(s.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// The messages sent to the model: the saved turns plus the new prompt
+pub fn request_messages(chat: &EngineChat, prompt: &str) -> Vec<Value> {
+    let mut msgs: Vec<Value> = chat
+        .turns
+        .iter()
+        .filter(|t| (t.role == "user" || t.role == "assistant") && !t.text.trim().is_empty())
+        .map(|t| json!({ "role": t.role, "content": t.text }))
+        .collect();
+    msgs.push(json!({ "role": "user", "content": prompt }));
+    msgs
+}
+
+fn line(engine: &str, kind: &str, content: Value) -> Value {
+    json!({ "type": kind, "engine": engine, "message": { "role": kind, "content": content } })
+}
+
+pub fn notice(engine: &str, subtype: &str, text: &str) -> Value {
+    json!({ "type": "system", "subtype": subtype, "engine": engine, "result": text })
+}
+
+fn emit(app: &AppHandle, tag: &str, v: &Value) {
+    let _ = app.emit(&format!("claude-output:run:{}", tag), v.to_string());
+}
+
+/// Pick the model: the chosen one, else the entry's default, else the
+/// server's first listed model
+pub async fn choose_model(e: &EngineEntry, picked: Option<&str>) -> Result<String, String> {
+    if let Some(m) = picked.filter(|m| !m.is_empty()) {
+        return Ok(m.to_string());
+    }
+    if !e.default_model.is_empty() {
+        return Ok(e.default_model.clone());
+    }
+    list_models(e)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("{} lists no models. Load one in the server first.", e.name))
+}
+
+/// What a streamed reply came to
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub text: String,
+    pub thinking: String,
+    pub error: Option<String>,
+    pub stopped: bool,
+}
+
+/// Stream one reply from the server. No app needed, so it can be tested
+/// against a real or fake server.
+pub async fn stream_chat(e: &EngineEntry, model: &str, messages: Vec<Value>, cancel: Arc<Notify>) -> Outcome {
+    let mut out = Outcome::default();
+    let body = json!({ "model": model, "messages": messages, "stream": true });
+    let url = format!("{}/chat/completions", e.base_url);
+    let req = match client() {
+        Ok(c) => with_key(c.post(&url), e).json(&body),
+        Err(err) => {
+            out.error = Some(err);
+            return out;
+        }
+    };
+    let send = tokio::select! {
+        r = req.send() => Some(r),
+        _ = cancel.notified() => None,
+    };
+    match send {
+        None => out.stopped = true,
+        Some(Err(err)) => {
+            out.error = Some(if err.is_connect() {
+                format!("Nothing is answering at {}. Is the server running?", e.base_url)
+            } else {
+                format!("Could not reach {}: {}", e.name, err)
+            })
+        }
+        Some(Ok(mut resp)) => {
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let detail = resp.text().await.unwrap_or_default();
+                let detail: String = detail.chars().take(400).collect();
+                out.error = Some(format!("{} answered {}: {}", e.name, status, detail));
+                return out;
+            }
+            let mut buf = String::new();
+            'read: loop {
+                let chunk = tokio::select! {
+                    c = resp.chunk() => c,
+                    _ = cancel.notified() => { out.stopped = true; break 'read; }
+                };
+                match chunk {
+                    Ok(Some(bytes)) => {
+                        buf.push_str(&String::from_utf8_lossy(&bytes));
+                        for ev in drain_sse(&mut buf) {
+                            match ev {
+                                Sse::Text(s) => out.text.push_str(&s),
+                                Sse::Thinking(s) => out.thinking.push_str(&s),
+                                Sse::Done => break 'read,
+                                Sse::Error(m) => {
+                                    out.error = Some(format!("{}: {}", e.name, m));
+                                    break 'read;
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        out.error = Some(format!("The connection to {} dropped: {}", e.name, err));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Run one reply in a chat. Emits the reply, then `claude-complete:run:<tag>`.
+pub async fn run_turn(app: AppHandle, e: EngineEntry, mut chat: EngineChat, prompt: String, run_tag: String, cancel: Arc<Notify>) {
+    let engine = chats::engine_tag(&e.id);
+    let started = std::time::Instant::now();
+    let messages = request_messages(&chat, &prompt);
+
+    // The prompt is saved even if the reply fails, like Claude and Codex chats
+    chat.turns.push(Turn { role: "user".into(), text: prompt.clone(), ..Default::default() });
+    chat.updated_at = chats::now_secs();
+    let _ = chats::save(&app, &chat);
+
+    let o = stream_chat(&e, &chat.model, messages, cancel).await;
+
+    // Show and save what arrived
+    let mut content = Vec::new();
+    if !o.thinking.trim().is_empty() {
+        content.push(json!({ "type": "thinking", "thinking": o.thinking }));
+    }
+    if !o.text.trim().is_empty() {
+        content.push(json!({ "type": "text", "text": o.text }));
+    }
+    if !content.is_empty() {
+        emit(&app, &run_tag, &line(&engine, "assistant", json!(content)));
+    }
+    if !o.text.is_empty() || !o.thinking.is_empty() {
+        chat.turns.push(Turn { role: "assistant".into(), text: o.text.clone(), thinking: o.thinking.clone(), ..Default::default() });
+    }
+    chat.updated_at = chats::now_secs();
+    let _ = chats::save(&app, &chat);
+
+    let ok = o.error.is_none() && !o.stopped;
+    if let Some(msg) = &o.error {
+        emit(&app, &run_tag, &notice(&engine, "error", msg));
+    } else if ok {
+        emit(&app, &run_tag, &json!({
+            "type": "result", "subtype": "success", "is_error": false, "engine": engine,
+            "duration_ms": started.elapsed().as_millis() as u64, "result": o.text,
+        }));
+    }
+    let _ = app.emit(&format!("claude-complete:run:{}", run_tag), ok);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_parsing() {
+        let mut buf = String::from(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\
+             data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\
+             : keep-alive\n\
+             data: [DONE]\n\
+             data: {\"choices\":[{\"delta\":{\"content\":\"part",
+        );
+        let ev = drain_sse(&mut buf);
+        assert_eq!(
+            ev,
+            vec![Sse::Thinking("hm".into()), Sse::Text("Hel".into()), Sse::Text("lo".into()), Sse::Done]
+        );
+        assert!(buf.starts_with("data: {")); // the partial line waits for more
+        let mut e = String::from("data: {\"error\":{\"message\":\"model not loaded\"}}\n");
+        assert_eq!(drain_sse(&mut e), vec![Sse::Error("model not loaded".into())]);
+    }
+
+    #[test]
+    fn messages_carry_history() {
+        let mut c = chats::new_chat("a", "C:/x", "m");
+        c.turns.push(Turn { role: "user".into(), text: "one".into(), ..Default::default() });
+        c.turns.push(Turn { role: "assistant".into(), text: "two".into(), thinking: "secret".into(), ..Default::default() });
+        let m = request_messages(&c, "three");
+        assert_eq!(m.len(), 3);
+        assert_eq!(m[1], json!({ "role": "assistant", "content": "two" }));
+        assert_eq!(m[2]["content"], "three");
+    }
+
+    #[test]
+    fn model_ids_from_list() {
+        let v = json!({ "data": [{ "id": "qwen4" }, { "id": "" }, { "x": 1 }] });
+        assert_eq!(model_ids(&v), vec!["qwen4".to_string()]);
+    }
+
+    /// Live: `OPCODE_TEST_OPENAI_URL=http://127.0.0.1:8181/v1 cargo test --bin opcode live_openai -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_openai_round_trip() {
+        let url = std::env::var("OPCODE_TEST_OPENAI_URL").expect("set OPCODE_TEST_OPENAI_URL");
+        let e = EngineEntry { id: "t".into(), name: "test".into(), base_url: url, ..Default::default() };
+        let models = list_models(&e).await.expect("model list");
+        println!("models: {:?}", models);
+        let model = models.first().cloned().expect("a model");
+        let o = stream_chat(&e, &model, vec![json!({ "role": "user", "content": "Reply with exactly: pong" })], Arc::new(Notify::new())).await;
+        println!("text: {:?}\nthinking chars: {}\nerror: {:?}", o.text, o.thinking.len(), o.error);
+        assert!(o.error.is_none());
+        assert!(o.text.to_lowercase().contains("pong"));
+        // Stop: a cancel before the first chunk ends the stream as stopped
+        let n = Arc::new(Notify::new());
+        n.notify_one();
+        let o = stream_chat(&e, &model, vec![json!({ "role": "user", "content": "Count to 200." })], n).await;
+        assert!(o.stopped);
+    }
+}

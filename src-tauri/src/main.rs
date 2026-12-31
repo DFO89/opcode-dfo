@@ -150,6 +150,7 @@ fn main() {
             // DFO fork: Codex chat processes (one app-server per Codex chat)
             app.manage(std::sync::Arc::new(commands::dfo_codex::CodexState::default()));
             app.manage(commands::dfo_engines::EnginesState::default());
+            app.manage(commands::dfo_engine_chats::EngineRuns::default());
 
             // Apply window vibrancy with rounded corners on macOS
             #[cfg(target_os = "macos")]
@@ -324,6 +325,12 @@ fn main() {
             commands::dfo_engines::engines_set_vault_paths,
             commands::dfo_engines::engines_vault_path,
             commands::dfo_engines::engines_test,
+            commands::dfo_engine_chats::engine_send,
+            commands::dfo_engine_chats::engine_interrupt,
+            commands::dfo_engine_chats::engine_close,
+            commands::dfo_engine_chats::engine_list_models,
+            commands::dfo_engine_chats::engine_chats_list,
+            commands::dfo_engine_chats::engine_chat_history,
             // Proxy Settings
             get_proxy_settings,
             save_proxy_settings,

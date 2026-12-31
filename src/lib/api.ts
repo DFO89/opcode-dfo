@@ -1180,6 +1180,30 @@ export const api = {
     return apiCall<any[]>("codex_load_history", { threadId });
   },
 
+  // DFO fork (12.31.26): custom engines (Settings > Engines). Same run channels.
+
+  /** Send a prompt in a custom-engine chat (new when chatId is empty). Returns the chat id. */
+  async engineSend(engineId: string, projectPath: string, chatId: string | null, prompt: string, runTag: string, model?: string | null): Promise<string> {
+    return apiCall<string>("engine_send", { engineId, projectPath, chatId, prompt, runTag, model: model ?? null });
+  },
+
+  async engineInterrupt(runTag: string): Promise<void> {
+    return apiCall("engine_interrupt", { runTag });
+  },
+
+  async engineClose(chatId: string): Promise<void> {
+    return apiCall("engine_close", { chatId });
+  },
+
+  /** Custom-engine chats started in a project folder */
+  async engineChatsList(projectPath: string): Promise<Session[]> {
+    return apiCall<Session[]>("engine_chats_list", { projectPath });
+  },
+
+  async engineChatHistory(chatId: string): Promise<any[]> {
+    return apiCall<any[]>("engine_chat_history", { chatId });
+  },
+
   /** Codex's current plan usage ({five_hour, seven_day, plan_type}), or null */
   async codexReadRateLimits(): Promise<any | null> {
     return apiCall<any | null>("codex_read_rate_limits");

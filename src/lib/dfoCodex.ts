@@ -119,15 +119,20 @@ export function storeLastCodexModel(model: string | null) {
  * the Claude chats.
  */
 export async function loadProjectChats(project: { id: string; path: string }): Promise<Session[]> {
-  const [claude, codex] = await Promise.all([
+  const [claude, codex, custom] = await Promise.all([
     api.getProjectSessions(project.id),
     api.codexListThreads(project.path).catch((err) => {
       console.warn("Could not list Codex chats:", err);
       return [] as Session[];
     }),
+    // DFO fork (12.31.26): chats on engines from Settings > Engines
+    api.engineChatsList(project.path).catch((err) => {
+      console.warn("Could not list custom-engine chats:", err);
+      return [] as Session[];
+    }),
   ]);
   const quick = new Set(readQuickThreads());
-  const all = [...claude, ...codex.map((s) => (quick.has(s.id) ? { ...s, engine: "quick" as const } : s))];
+  const all = [...claude, ...codex.map((s) => (quick.has(s.id) ? { ...s, engine: "quick" as const } : s)), ...custom];
   all.sort(
     (a, b) => (b.last_activity ?? b.created_at ?? 0) - (a.last_activity ?? a.created_at ?? 0)
   );
