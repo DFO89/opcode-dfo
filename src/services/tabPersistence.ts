@@ -22,7 +22,7 @@ interface SerializedTab {
   hasUnsavedChanges: boolean;
   order: number;
   pinned?: boolean;
-  engine?: 'claude' | 'codex' | 'quick';
+  engine?: 'claude' | 'codex' | 'quick' | `custom:${string}`;
   icon?: string;
   createdAt: string;
   updatedAt: string;

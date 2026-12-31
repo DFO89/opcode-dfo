@@ -79,7 +79,7 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
   }, [updateTab]);
 
   // DFO fork (12.30.26): keep the tab's engine badge in step with the chat
-  const handleEngineChange = useCallback((engine: 'claude' | 'codex' | 'quick') => {
+  const handleEngineChange = useCallback((engine: 'claude' | 'codex' | 'quick' | `custom:${string}`) => {
     if (tabRef.current.engine !== engine) updateTab(tabRef.current.id, { engine });
   }, [updateTab]);
 

@@ -33,6 +33,7 @@ import {
   type ChatSearchHit,
 } from "@/lib/dfoChatSearch";
 import type { Session, ClaudeMdFile } from "@/lib/api";
+import { engineInfo } from "@/lib/dfoEngines";
 
 interface SessionListProps {
   /**
@@ -380,21 +381,17 @@ export const SessionList: React.FC<SessionListProps> = ({
                         <span
                           className={cn(
                             "inline-flex items-center px-1.5 py-0.5 rounded text-caption font-medium",
-                            session.engine === "codex"
-                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                              : session.engine === "quick"
-                                ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
-                                : "bg-orange-500/15 text-orange-600 dark:text-orange-400"
+                            engineInfo(session.engine).cardClass
                           )}
                         >
-                          {session.engine === "codex" ? "Codex" : session.engine === "quick" ? "Quick" : "Claude"}
+                          {engineInfo(session.engine).cardLabel}
                         </span>
                         {session.todo_data && (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-caption font-medium bg-primary/10 text-primary">
                             Todo
                           </span>
                         )}
-                        {session.engine !== "codex" && session.engine !== "quick" && <button
+                        {engineInfo(session.engine).engine === "claude" && <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();

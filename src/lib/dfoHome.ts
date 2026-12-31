@@ -1,30 +1,35 @@
 /**
  * DFO fork: the default "home" project.
  *
- * Opcode opens on `<home>\ClaudeVault` and new chats start there unless
- * another folder is picked. The home directory comes from the backend, so no
- * username is hardcoded.
+ * Opcode opens on the work vault and new chats start there unless another
+ * folder is picked. DFO fork (12.31.26): the path comes from Settings >
+ * Engines > Work vault (default `<home>\ClaudeVault`, worked out by the
+ * backend), so the CairnVault rename is one setting, and no username is
+ * hardcoded.
  */
 
 import { api, type Project } from './api';
+import { getVaultPath } from './dfoEngines';
 
-/** Folder name of the default project, inside the user's home directory. */
+/** Folder name of the default project when no setting is saved (the backend's default). */
 export const DEFAULT_PROJECT_FOLDER = 'ClaudeVault';
 
 let defaultPathPromise: Promise<string | null> | null = null;
 
-/** Full path of the default project, or null when the home dir is unknown. Cached. */
+/** Full path of the default project, or null when unknown. Cached until the setting changes. */
 export function getDefaultProjectPath(): Promise<string | null> {
   if (!defaultPathPromise) {
-    defaultPathPromise = api
-      .getHomeDirectory()
-      .then((home) => {
-        // getHomeDirectory falls back to "/" on failure: treat that as unknown
-        if (!home || home === '/') return null;
-        const sep = home.includes('\\') ? '\\' : '/';
-        const base = home.endsWith(sep) ? home.slice(0, -1) : home;
-        return `${base}${sep}${DEFAULT_PROJECT_FOLDER}`;
-      })
+    defaultPathPromise = getVaultPath()
+      .then((p) => p || null)
+      .catch(() =>
+        // Older backend or a failed call: fall back to <home>\ClaudeVault
+        api.getHomeDirectory().then((home) => {
+          if (!home || home === '/') return null;
+          const sep = home.includes('\\') ? '\\' : '/';
+          const base = home.endsWith(sep) ? home.slice(0, -1) : home;
+          return `${base}${sep}${DEFAULT_PROJECT_FOLDER}`;
+        })
+      )
       .catch(() => null);
     // A failed lookup is retried next time instead of being cached forever
     defaultPathPromise.then((path) => {
@@ -32,6 +37,11 @@ export function getDefaultProjectPath(): Promise<string | null> {
     });
   }
   return defaultPathPromise;
+}
+
+/** Forget the cached path (the Work vault setting changed) */
+export function resetDefaultProjectPath() {
+  defaultPathPromise = null;
 }
 
 /** Compares two project paths, ignoring slash style, case and a trailing slash. */

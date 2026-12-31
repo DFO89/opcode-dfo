@@ -6,9 +6,11 @@
  * Codex output into the same Claude-shaped lines the chat already renders.
  */
 import { api, type Session } from "@/lib/api";
+import { engineInfo, isCustomEngine, type AnyEngine, type CustomEngineId } from "@/lib/dfoEngines";
 
 /** What the prompt box's picker can choose */
-export type PromptModel = "fable" | "opus" | "sonnet" | "haiku" | "codex" | "quick";
+//  DFO fork (12.31.26): plus `custom:<id>` for an engine from Settings > Engines
+export type PromptModel = "fable" | "opus" | "sonnet" | "haiku" | "codex" | "quick" | CustomEngineId;
 
 /**
  * The --model value Claude Code gets. "opus", "sonnet" and "haiku" are Claude
@@ -20,10 +22,12 @@ export const cliModel = (model: PromptModel): string =>
 
 /** Short label for a picked model (queued prompts) */
 export const promptModelLabel = (model: PromptModel): string =>
-  ({ fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", codex: "Codex", quick: "Quick" })[model] ?? model;
+  isCustomEngine(model)
+    ? engineInfo(model).label
+    : ({ fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", codex: "Codex", quick: "Quick" } as Record<string, string>)[model] ?? model;
 
 /** Which program runs a chat */
-export type ChatEngine = "claude" | "codex" | "quick";
+export type ChatEngine = AnyEngine;
 
 /**
  * Codex runs the chat: full Codex chats and Quick chats (DFO fork 12.30.26:
@@ -33,16 +37,18 @@ export const runsOnCodex = (engine?: ChatEngine | null): boolean => engine === "
 
 /** The picker entry that matches an engine */
 export const modelOfEngine = (engine: ChatEngine): PromptModel =>
-  engine === "codex" ? "codex" : engine === "quick" ? "quick" : "opus";
+  isCustomEngine(engine) ? engine : engine === "codex" ? "codex" : engine === "quick" ? "quick" : "opus";
 
 export const engineOfModel = (model: PromptModel): ChatEngine =>
-  model === "codex" ? "codex" : model === "quick" ? "quick" : "claude";
+  isCustomEngine(model) ? model : model === "codex" ? "codex" : model === "quick" ? "quick" : "claude";
 
 export const engineOfSession = (session?: Pick<Session, "engine"> | null): ChatEngine =>
-  session?.engine === "codex" ? "codex" : session?.engine === "quick" ? "quick" : "claude";
+  isCustomEngine(session?.engine)
+    ? session!.engine as CustomEngineId
+    : session?.engine === "codex" ? "codex" : session?.engine === "quick" ? "quick" : "claude";
 
-export const engineLabel = (engine: ChatEngine): string =>
-  engine === "codex" ? "Codex" : engine === "quick" ? "Quick" : "Claude";
+/** Name of an engine, from the engine list (DFO fork 12.31.26) */
+export const engineLabel = (engine: ChatEngine): string => engineInfo(engine).label;
 
 // Quick chats are Codex threads; Codex doesn't hand back which ones are Quick
 // (thread/list drops the threadSource tag), so Opcode keeps their ids.

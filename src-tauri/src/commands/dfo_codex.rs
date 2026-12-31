@@ -607,6 +607,11 @@ fn find_codex_binary() -> Result<(PathBuf, Vec<(String, String)>), String> {
     Err("Codex isn't installed or couldn't be found (looked for codex.exe from the npm package).".into())
 }
 
+/// DFO fork (12.31.26): for the Engines list's Test button
+pub fn codex_binary_found() -> Result<String, String> {
+    find_codex_binary().map(|(p, _)| p.to_string_lossy().into_owned())
+}
+
 // ---------------------------------------------------------------------------
 // One app-server process
 // ---------------------------------------------------------------------------

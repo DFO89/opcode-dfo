@@ -6,6 +6,7 @@ import { Tab, useTabContext } from '@/contexts/TabContext';
 import { cn } from '@/lib/utils';
 import { useTrackEvent } from '@/hooks';
 import { getDefaultProjectPath } from '@/lib/dfoHome';
+import { engineInfo } from '@/lib/dfoEngines';
 import { getProjectFolderName } from '@/lib/dfoSessions';
 
 interface TabItemProps {
@@ -103,13 +104,11 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, onCo
           <span
             className={cn(
               "absolute -bottom-1 -right-1.5 rounded-[3px] px-[2px] text-[8px] font-bold leading-[10px] border border-background",
-              tab.engine === 'codex' ? "bg-emerald-500 text-white"
-                : tab.engine === 'quick' ? "bg-sky-500 text-white"
-                : "bg-orange-500 text-white"
+              engineInfo(tab.engine).badgeClass
             )}
-            title={tab.engine === 'codex' ? 'Codex chat' : tab.engine === 'quick' ? 'Quick chat (Codex, light)' : 'Claude chat'}
+            title={engineInfo(tab.engine).title}
           >
-            {tab.engine === 'codex' ? 'X' : tab.engine === 'quick' ? 'Quick' : 'C'}
+            {engineInfo(tab.engine).badge}
           </span>
         )}
       </div>

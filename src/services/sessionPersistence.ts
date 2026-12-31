@@ -16,14 +16,14 @@ export interface SessionRestoreData {
   scrollPosition?: number;
   timestamp: number;
   /** DFO fork: 'codex' for Codex chats; missing = Claude */
-  engine?: 'claude' | 'codex' | 'quick';
+  engine?: 'claude' | 'codex' | 'quick' | `custom:${string}`;
 }
 
 export class SessionPersistenceService {
   /**
    * Save session data for later restoration
    */
-  static saveSession(sessionId: string, projectId: string, projectPath: string, messageCount?: number, scrollPosition?: number, engine?: 'claude' | 'codex' | 'quick'): void {
+  static saveSession(sessionId: string, projectId: string, projectPath: string, messageCount?: number, scrollPosition?: number, engine?: 'claude' | 'codex' | 'quick' | `custom:${string}`): void {
     try {
       // Keep a known engine when a later save doesn't pass one
       const previous = this.loadSession(sessionId);

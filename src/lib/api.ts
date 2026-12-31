@@ -56,7 +56,7 @@ export interface Session {
   /** Unix timestamp of the latest message or reply; Chats list sorts by it (DFO fork) */
   last_activity?: number;
   /** Which program runs this chat (DFO fork, 12.30.26). Missing = Claude */
-  engine?: 'claude' | 'codex' | 'quick';
+  engine?: 'claude' | 'codex' | 'quick' | `custom:${string}`;
 }
 
 /**
