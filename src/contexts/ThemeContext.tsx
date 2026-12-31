@@ -88,6 +88,9 @@ interface ThemeContextType {
   isLoading: boolean;
 }
 
+/** DFO fork: oklch hue for Codex chats' green (Claude chats keep the theme's own hue) */
+const CODEX_HUE = 150;
+
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 const THEME_STORAGE_KEY = 'theme_preference';
@@ -565,6 +568,16 @@ const computeDocumentStyle = (
     : light
       ? '0 1px 3px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.05)'
       : '0 0 18px -6px color-mix(in srgb, var(--color-primary) 45%, transparent)';
+  // DFO fork (12.30.26): Codex chats use the same colors turned green (same
+  // lightness and strength, hue only). Applied by .dfo-engine-codex in styles.css.
+  vars['--dfo-user-text-codex'] = appearance.userTextColor
+    ? `oklch(from ${appearance.userTextColor} l c ${CODEX_HUE})`
+    : null;
+  vars['--dfo-bubble-shadow-codex'] = !appearance.messageDepth
+    ? null
+    : light
+      ? '0 1px 3px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.05)'
+      : `0 0 18px -6px color-mix(in srgb, oklch(from var(--color-primary) l c ${CODEX_HUE}) 45%, transparent)`;
   // Chat-only scaling (11.21.26): the old whole-app root font size is cleared.
   vars['--dfo-base-font-size'] = null;
   vars['--dfo-chat-zoom'] = String(appearance.fontSize / FONT_SIZE_RANGE.default);

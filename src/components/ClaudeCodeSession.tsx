@@ -1741,7 +1741,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
 
   return (
     <TooltipProvider>
-      <div className={cn("flex flex-col h-full bg-background", className)}>
+      <div className={cn("flex flex-col h-full bg-background", shownEngine === "codex" && "dfo-engine-codex", className)}>
         <div className="w-full h-full flex flex-col">
 
         {/* Main Content Area */}
