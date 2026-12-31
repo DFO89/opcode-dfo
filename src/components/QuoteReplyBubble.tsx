@@ -26,6 +26,26 @@ interface BubbleState {
   centerX: number;
 }
 
+/**
+ * The chat text currently highlighted inside `container`, with its range, or
+ * null. Selections inside text boxes (inline editors, the prompt box) don't
+ * count. Shared by the quote bubble and Send to ChatGPT (DFO fork 12.30.26).
+ */
+export function readChatSelection(container: HTMLElement | null): { text: string; range: Range } | null {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !container) return null;
+  const text = sel.toString().replace(/\u00a0/g, " ").trim();
+  if (!text) return null;
+  const range = sel.getRangeAt(0);
+  if (!container.contains(range.commonAncestorContainer)) return null;
+  // Ignore selections inside text boxes (e.g. an inline editor)
+  const host = range.commonAncestorContainer instanceof Element
+    ? range.commonAncestorContainer
+    : range.commonAncestorContainer.parentElement;
+  if (host?.closest("input, textarea, [contenteditable='true']")) return null;
+  return { text, range };
+}
+
 const BUBBLE_WIDTH = 320;
 const GAP = 12;
 const PREVIEW_CHARS = 140;
@@ -65,18 +85,9 @@ export const QuoteReplyBubble: React.FC<QuoteReplyBubbleProps> = ({ containerRef
       if (bubbleRef.current?.contains(e.target as Node)) return;
       // Let the browser finish updating the selection first
       setTimeout(() => {
-        const sel = window.getSelection();
-        const container = containerRef.current;
-        if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !container) return;
-        const text = sel.toString().replace(/ /g, " ").trim();
-        if (!text) return;
-        const range = sel.getRangeAt(0);
-        if (!container.contains(range.commonAncestorContainer)) return;
-        // Ignore selections inside text boxes (e.g. an inline editor)
-        const host = range.commonAncestorContainer instanceof Element
-          ? range.commonAncestorContainer
-          : range.commonAncestorContainer.parentElement;
-        if (host?.closest("input, textarea, [contenteditable='true']")) return;
+        const picked = readChatSelection(containerRef.current);
+        if (!picked) return;
+        const { text, range } = picked;
         const rect = range.getBoundingClientRect();
         if (rect.width === 0 && rect.height === 0) return;
         // A new selection replaces the bubble; save the old draft first

@@ -21,7 +21,7 @@ import { ToolStepsGroup } from "./claude-code-session/ToolStepsGroup";
 import { buildChatRenderItems } from "./claude-code-session/messageGrouping";
 import { FloatingPromptInput, type FloatingPromptInputRef } from "./FloatingPromptInput";
 import { StatusBar } from "./StatusBar";
-import { QuoteReplyBubble } from "./QuoteReplyBubble";
+import { QuoteReplyBubble, readChatSelection } from "./QuoteReplyBubble";
 import { useHud } from "@/lib/hud";
 import { ConversationModeToggle } from "./ConversationModeToggle";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -1941,6 +1941,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
             />
             <FloatingPromptInput
               ref={floatingPromptRef}
+              getChatSelection={() => readChatSelection(parentRef.current)?.text ?? null}
               onSend={handleSendPrompt}
               onCancel={handleCancelExecution}
               isLoading={isLoading}

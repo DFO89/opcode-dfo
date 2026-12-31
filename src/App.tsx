@@ -245,6 +245,16 @@ function AppContent() {
     };
   }, []);
 
+  // DFO fork (12.30.26): app-wide toasts from anywhere (e.g. Send to ChatGPT)
+  useEffect(() => {
+    const onToast = (e: Event) => {
+      const d = (e as CustomEvent<{ message: string; type?: "success" | "error" | "info" }>).detail;
+      if (d?.message) setToast({ message: d.message, type: d.type ?? "info" });
+    };
+    window.addEventListener('opcode:toast', onToast);
+    return () => window.removeEventListener('opcode:toast', onToast);
+  }, []);
+
   /**
    * Loads all projects from the ~/.claude/projects directory
    */

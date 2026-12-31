@@ -28,6 +28,7 @@ import { SlashCommandsManager } from "./SlashCommandsManager";
 import { ProxySettings } from "./ProxySettings";
 import { useTrackEvent } from "@/hooks";
 import { AppearancePanel } from "./AppearancePanel";
+import { ChatGptPanel } from "./ChatGptPanel";
 import { VoiceTab } from "./VoiceTab";
 import { analytics } from "@/lib/analytics";
 import { TabPersistenceService } from "@/services/tabPersistence";
@@ -397,6 +398,7 @@ export const Settings: React.FC<SettingsProps> = ({
               <TabsTrigger value="general" className="py-2.5 px-3 flex-none">General</TabsTrigger>
               <TabsTrigger value="appearance" className="py-2.5 px-3 flex-none">Appearance</TabsTrigger>
               <TabsTrigger value="voice" className="py-2.5 px-3 flex-none">Voice</TabsTrigger>
+              <TabsTrigger value="chatgpt" className="py-2.5 px-3 flex-none">ChatGPT</TabsTrigger>
               <TabsTrigger value="permissions" className="py-2.5 px-3 flex-none">Permissions</TabsTrigger>
               <TabsTrigger value="environment" className="py-2.5 px-3 flex-none">Environment</TabsTrigger>
               <TabsTrigger value="advanced" className="py-2.5 px-3 flex-none">Advanced</TabsTrigger>
@@ -409,6 +411,11 @@ export const Settings: React.FC<SettingsProps> = ({
             {/* Voice (DFO fork) */}
             <TabsContent value="voice" className="mt-6">
               <VoiceTab />
+            </TabsContent>
+
+            {/* Send to ChatGPT destinations (DFO fork) */}
+            <TabsContent value="chatgpt" className="mt-6">
+              <ChatGptPanel />
             </TabsContent>
 
             {/* Appearance (DFO theme panel) */}

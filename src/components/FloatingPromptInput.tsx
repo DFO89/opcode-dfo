@@ -14,7 +14,10 @@ import {
   Rocket,
   X,
   Paperclip,
+  MessageSquareShare,
+  Settings as SettingsIcon,
 } from "lucide-react";
+import { CHATGPT_NEW_CHAT, readChatGptProjects, sendToChatGpt, type ChatGptProject } from "@/lib/dfoChatGpt";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Popover } from "@/components/ui/popover";
@@ -88,6 +91,8 @@ interface FloatingPromptInputProps {
    * Optional slim status bar rendered at the top of the prompt bar
    */
   statusBar?: React.ReactNode;
+  /** DFO fork: the chat text highlighted right now, if any (Send to ChatGPT) */
+  getChatSelection?: () => string | null;
 }
 
 export interface FloatingPromptInputRef {
@@ -277,6 +282,7 @@ const FloatingPromptInputInner = (
     onModelChange,
     onCodexModelChange,
     statusBar,
+    getChatSelection,
     lockedEngine,
     onSwitchEngine,
   }: FloatingPromptInputProps,
@@ -345,6 +351,21 @@ const FloatingPromptInputInner = (
   const [selectedThinkingMode, setSelectedThinkingMode] = useState<ThinkingMode>("auto");
   const [isExpanded, setIsExpanded] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  // DFO fork (12.30.26): Send to ChatGPT. The text is fixed when the button is
+  // pressed: the chat highlight if there is one, else the prompt box.
+  const [chatGptOpen, setChatGptOpen] = useState(false);
+  const [chatGptSend, setChatGptSend] = useState<{ text: string; fromSelection: boolean }>({ text: "", fromSelection: false });
+  const [chatGptProjects, setChatGptProjects] = useState<ChatGptProject[]>([]);
+  const captureChatGptText = () => {
+    const selected = getChatSelection?.()?.trim() || "";
+    const boxText = (commandChip ? `${commandChip} ${prompt.trim()}` : prompt).trim();
+    setChatGptSend(selected ? { text: selected, fromSelection: true } : { text: boxText, fromSelection: false });
+    setChatGptProjects(readChatGptProjects());
+  };
+  const sendChatGpt = (url: string) => {
+    setChatGptOpen(false);
+    void sendToChatGpt(url, chatGptSend.text);
+  };
   const [thinkingModePickerOpen, setThinkingModePickerOpen] = useState(false);
   const [showFilePicker, setShowFilePicker] = useState(false);
   const [filePickerQuery, setFilePickerQuery] = useState("");
@@ -1439,6 +1460,60 @@ const FloatingPromptInputInner = (
                     <Paperclip className="h-4 w-4" />
                   </Button>
                 </TooltipSimple>
+                {/* DFO fork (12.30.26): open ChatGPT with this text prefilled; DFO sends it there */}
+                <Popover
+                  trigger={
+                    <TooltipSimple content="Send to ChatGPT (highlighted chat text, or the prompt box)" side="top">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        // Keep the chat highlight: a normal mousedown would clear it
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          if (!chatGptOpen) captureChatGptText();
+                        }}
+                        onClick={() => setChatGptOpen(!chatGptOpen)}
+                        aria-label="Send to ChatGPT"
+                        className="h-9 w-9 p-0 hover:bg-accent/50"
+                      >
+                        <MessageSquareShare className="h-4 w-4" />
+                      </Button>
+                    </TooltipSimple>
+                  }
+                  content={
+                    <div className="w-[280px] p-1 max-h-[60vh] overflow-y-auto">
+                      <div className="px-3 pt-2 pb-1.5 text-xs text-muted-foreground">
+                        {chatGptSend.text
+                          ? `Sends the ${chatGptSend.fromSelection ? "highlighted chat text" : "prompt box text"} (${chatGptSend.text.length.toLocaleString()} characters). You send it in ChatGPT.`
+                          : "Nothing to send yet: type in the prompt box or highlight chat text. ChatGPT opens empty."}
+                      </div>
+                      <button
+                        onClick={() => sendChatGpt(CHATGPT_NEW_CHAT)}
+                        className="w-full text-left px-3 py-2 rounded-md text-sm hover:bg-accent"
+                      >
+                        New chat
+                      </button>
+                      {chatGptProjects.map((p, i) => (
+                        <button
+                          key={`${i}-${p.url}`}
+                          onClick={() => sendChatGpt(p.url)}
+                          className="w-full text-left px-3 py-2 rounded-md text-sm hover:bg-accent truncate"
+                          title={p.url}
+                        >
+                          {p.name || "Untitled Project"}
+                        </button>
+                      ))}
+                      <div className="flex items-center gap-1.5 px-3 pt-1.5 pb-2 text-[11px] text-muted-foreground border-t mt-1">
+                        <SettingsIcon className="h-3 w-3" />
+                        Projects are edited in Settings, ChatGPT
+                      </div>
+                    </div>
+                  }
+                  open={chatGptOpen}
+                  onOpenChange={setChatGptOpen}
+                  align="start"
+                  side="top"
+                />
                 <Popover
                   trigger={
                     <Tooltip>
