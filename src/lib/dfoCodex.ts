@@ -8,7 +8,19 @@
 import { api, type Session } from "@/lib/api";
 
 /** What the prompt box's picker can choose */
-export type PromptModel = "sonnet" | "opus" | "codex";
+export type PromptModel = "fable" | "opus" | "sonnet" | "haiku" | "codex";
+
+/**
+ * The --model value Claude Code gets. "opus", "sonnet" and "haiku" are Claude
+ * Code aliases for the newest of each family. Fable goes by its full id
+ * (DFO fork 12.30.26), so it stays on Fable 5.2 until this line changes.
+ */
+export const cliModel = (model: PromptModel): string =>
+  model === "fable" ? "claude-fable-5-2" : model;
+
+/** Short label for a picked model (queued prompts) */
+export const promptModelLabel = (model: PromptModel): string =>
+  ({ fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", codex: "Codex" })[model] ?? model;
 
 /** Which program runs a chat */
 export type ChatEngine = "claude" | "codex";

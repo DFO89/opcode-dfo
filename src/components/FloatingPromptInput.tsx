@@ -75,6 +75,8 @@ interface FloatingPromptInputProps {
    * Called with the selected model on mount and whenever it changes
    */
   onModelChange?: (model: PromptModel) => void;
+  /** DFO fork: the Codex model a Codex prompt would use (null = unknown / Codex's default) */
+  onCodexModelChange?: (model: string | null) => void;
   /**
    * DFO fork: the engine this chat already runs on. Picking a model of the
    * other engine calls onSwitchEngine instead of changing the selection.
@@ -207,6 +209,15 @@ type Model = {
 // The "opus" and "sonnet" aliases resolve to the latest model of each family.
 // Opus is listed first because it is the default for new chats.
 const MODELS: Model[] = [
+  // DFO fork (12.30.26): Fable and Haiku added
+  {
+    id: "fable",
+    name: "Claude Fable",
+    description: "Anthropic's most capable model (Fable 5.2)",
+    icon: <Zap className="h-3.5 w-3.5" />,
+    shortName: "F",
+    color: "text-primary"
+  },
   {
     id: "opus",
     name: "Claude Opus",
@@ -221,6 +232,14 @@ const MODELS: Model[] = [
     description: "Faster, efficient for most tasks",
     icon: <Zap className="h-3.5 w-3.5" />,
     shortName: "S",
+    color: "text-primary"
+  },
+  {
+    id: "haiku",
+    name: "Claude Haiku",
+    description: "Fastest and lightest",
+    icon: <Zap className="h-3.5 w-3.5" />,
+    shortName: "H",
     color: "text-primary"
   },
   // DFO fork (12.30.26): Codex runs the chat instead of Claude (new chats only)
@@ -256,6 +275,7 @@ const FloatingPromptInputInner = (
     onCancel,
     extraMenuItems,
     onModelChange,
+    onCodexModelChange,
     statusBar,
     lockedEngine,
     onSwitchEngine,
@@ -296,7 +316,8 @@ const FloatingPromptInputInner = (
             .filter(Boolean)
             .join(" "),
           icon: <Zap className="h-3.5 w-3.5" />,
-          shortName: "X",
+          // The compact button shows the model itself: "6-Luna", "6.3-Astra"
+          shortName: m.name.replace(/^GPT-/i, ""),
           color: "text-emerald-500",
         })),
       ];
@@ -395,6 +416,9 @@ const FloatingPromptInputInner = (
   useEffect(() => {
     onModelChange?.(selectedModel);
   }, [selectedModel, onModelChange]);
+  useEffect(() => {
+    onCodexModelChange?.(effectiveCodexModel);
+  }, [effectiveCodexModel, onCodexModelChange]);
 
   // Expose a method to add images programmatically
   React.useImperativeHandle(

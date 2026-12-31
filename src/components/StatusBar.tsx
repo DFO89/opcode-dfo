@@ -51,6 +51,8 @@ interface StatusBarProps {
   totalTokens?: number;
   /** DFO fork: which program runs this chat; the plan meters follow it */
   engine?: ChatEngine;
+  /** DFO fork: the Codex model picked for this chat's next prompt */
+  codexModel?: string | null;
   /** Extra controls on the right side (e.g. the Conversation Mode toggle) */
   rightSlot?: React.ReactNode;
   className?: string;
@@ -453,6 +455,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   selectedModel,
   totalTokens,
   engine = "claude",
+  codexModel = null,
   rightSlot,
   className,
 }) => {
@@ -569,15 +572,18 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const percentLabel = used === null ? "0%" : percent < 1 && used > 0 ? "<1%" : `${Math.round(percent)}%`;
   const warn = percent > WARN_PERCENT;
 
+  // DFO fork: in a Codex chat the "model" is the picked Codex model, not "Codex"
+  const nextModel: string = isCodex ? codexModel ?? selectedModel : selectedModel;
   const displayModel =
-    formatModelName(modelInUse) ?? formatModelName(selectedModel) ?? selectedModel;
+    formatModelName(modelInUse) ?? formatModelName(nextModel) ?? nextModel;
   const inUseFamily = modelInUse ? modelFamily(modelInUse) : null;
-  // Codex chats: the picker names the Codex model, so there is no "next" note
-  const nextDiffers = !isCodex && !!inUseFamily && inUseFamily !== selectedModel;
+  const nextDiffers = isCodex
+    ? !!modelInUse && !!codexModel && modelKey(modelInUse) !== modelKey(codexModel)
+    : !!inUseFamily && inUseFamily !== selectedModel;
 
   const modelTooltip = [
     modelInUse ? `Model in use: ${modelInUse}` : "No response yet. Next prompt uses this model.",
-    nextDiffers ? `Next prompt: ${formatModelName(selectedModel)}` : null,
+    nextDiffers ? `Next prompt: ${formatModelName(nextModel)}` : null,
   ]
     .filter(Boolean)
     .join(". ");
@@ -608,7 +614,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           {hud ? <span data-hud="meter-label">CLASS</span> : <Cpu className="h-3 w-3" />}
           <span className="font-medium text-foreground/80">{hud ? displayModel.toUpperCase() : displayModel}</span>
           {nextDiffers && (
-            <span className="opacity-70">(next: {formatModelName(selectedModel)})</span>
+            <span className="opacity-70">(next: {formatModelName(nextModel)})</span>
           )}
         </div>
       </TooltipSimple>

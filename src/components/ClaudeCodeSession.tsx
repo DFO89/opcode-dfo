@@ -36,7 +36,7 @@ import type { ClaudeStreamMessage } from "./AgentExecution";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTrackEvent, useComponentMetrics, useWorkflowTracking } from "@/hooks";
 import { SessionPersistenceService } from "@/services/sessionPersistence";
-import { engineLabel, engineOfModel, engineOfSession, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
+import { cliModel, engineLabel, engineOfModel, engineOfSession, promptModelLabel, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
 import { ChatFindBar } from "./claude-code-session/ChatFindBar";
 import {
   CHAT_FIND_EVENT,
@@ -136,6 +136,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     ? (engineOfSession(session) === "codex" ? "codex" : "opus")
     : (initialModel ?? "opus");
   const [selectedModel, setSelectedModel] = useState<PromptModel>(startModel);
+  const [selectedCodexModel, setSelectedCodexModel] = useState<string | null>(null);
   // Engine of a started chat (null until a new chat's first prompt)
   const [chatEngine, setChatEngine] = useState<ChatEngine | null>(session ? engineOfSession(session) : null);
   const chatEngineRef = useRef<ChatEngine | null>(chatEngine);
@@ -1201,13 +1202,13 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           console.log('[ClaudeCodeSession] Resuming session:', effectiveSession.id);
           trackEvent.sessionResumed(effectiveSession.id);
           trackEvent.modelSelected(model);
-          await api.resumeClaudeCode(projectPath, effectiveSession.id, prompt, model, runTagRef.current ?? undefined);
+          await api.resumeClaudeCode(projectPath, effectiveSession.id, prompt, cliModel(model), runTagRef.current ?? undefined);
         } else {
           console.log('[ClaudeCodeSession] Starting new session');
           setIsFirstPrompt(false);
           trackEvent.sessionCreated(model, 'prompt_input');
           trackEvent.modelSelected(model);
-          await api.executeClaudeCode(projectPath, prompt, model, runTagRef.current ?? undefined);
+          await api.executeClaudeCode(projectPath, prompt, cliModel(model), runTagRef.current ?? undefined);
         }
       }
     } catch (err) {
@@ -1834,7 +1835,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                         <div className="flex items-center gap-2 mb-1">
                           <span className="text-xs font-medium text-muted-foreground">#{index + 1}</span>
                           <span className="text-xs px-1.5 py-0.5 bg-primary/10 text-primary rounded">
-                            {queuedPrompt.model === "sonnet" ? "Sonnet" : "Opus"}
+                            {promptModelLabel(queuedPrompt.model)}
                           </span>
                         </div>
                         <p className="text-sm line-clamp-2 break-words">{queuedPrompt.prompt}</p>
@@ -1947,6 +1948,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
               projectPath={projectPath}
               defaultModel={startModel}
               onModelChange={setSelectedModel}
+              onCodexModelChange={setSelectedCodexModel}
               lockedEngine={chatEngine}
               onSwitchEngine={(m) => setPendingSwitchModel(m)}
               statusBar={
@@ -1955,6 +1957,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                   selectedModel={selectedModel}
                   totalTokens={totalTokens}
                   engine={shownEngine}
+                  codexModel={selectedCodexModel}
                   rightSlot={<ConversationModeToggle refreshKey={conversationModeRefreshKey} />}
                 />
               }
