@@ -1953,6 +1953,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                   messages={messages}
                   selectedModel={selectedModel}
                   totalTokens={totalTokens}
+                  engine={shownEngine}
                   rightSlot={<ConversationModeToggle refreshKey={conversationModeRefreshKey} />}
                 />
               }

@@ -315,6 +315,7 @@ fn main() {
             commands::dfo_codex::codex_close,
             commands::dfo_codex::codex_list_threads,
             commands::dfo_codex::codex_load_history,
+            commands::dfo_codex::codex_read_rate_limits,
             // Proxy Settings
             get_proxy_settings,
             save_proxy_settings,

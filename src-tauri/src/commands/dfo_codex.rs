@@ -416,6 +416,47 @@ impl Translator {
     }
 }
 
+/// App-wide event carrying Codex's plan usage (not tied to one chat: the
+/// update can arrive after a turn ends, when the chat's channel is closed)
+pub const RATE_LIMITS_EVENT: &str = "codex-rate-limits";
+
+/// Codex's rate-limit snapshot (`account/rateLimits/updated` params.rateLimits,
+/// or `account/rateLimits/read` result.rateLimits) as the status bar's reading:
+/// `{engine, five_hour, seven_day, plan_type}`, each window
+/// `{utilization (0..1), resetsAt (unix secs)}` like Claude's rate_limit_event.
+/// Windows are placed by length (a day or less = 5-hour, longer = weekly);
+/// without a length, primary = 5-hour and secondary = weekly. `None` when the
+/// snapshot has neither window.
+pub fn rate_limits_reading(snapshot: &Value) -> Option<Value> {
+    let mut five_hour = Value::Null;
+    let mut seven_day = Value::Null;
+    for (key, default_short) in [("primary", true), ("secondary", false)] {
+        let Some(w) = snapshot.get(key).filter(|w| w.is_object()) else { continue };
+        let Some(used) = w.get("usedPercent").and_then(|v| v.as_f64()) else { continue };
+        let short = match w.get("windowDurationMins").and_then(|v| v.as_i64()) {
+            Some(mins) => mins <= 24 * 60,
+            None => default_short,
+        };
+        let reading = json!({
+            "utilization": (used / 100.0).clamp(0.0, 1.0),
+            "resetsAt": w.get("resetsAt").cloned().unwrap_or(Value::Null),
+        });
+        let slot = if short { &mut five_hour } else { &mut seven_day };
+        if slot.is_null() {
+            *slot = reading;
+        }
+    }
+    if five_hour.is_null() && seven_day.is_null() {
+        return None;
+    }
+    Some(json!({
+        "engine": "codex",
+        "five_hour": five_hour,
+        "seven_day": seven_day,
+        "plan_type": snapshot.get("planType").cloned().unwrap_or(Value::Null),
+    }))
+}
+
 fn system_notice(subtype: &str, text: &str) -> Value {
     json!({ "type": "system", "subtype": subtype, "engine": "codex", "result": text })
 }
@@ -652,6 +693,16 @@ impl CodexProc {
                         )]);
                     }
                 }
+            }
+            return;
+        }
+
+        // Plan usage is account-wide: broadcast it whether or not a turn runs
+        if method == "account/rateLimits/updated" {
+            if let (Some(app), Some(reading)) =
+                (app, params.get("rateLimits").and_then(rate_limits_reading))
+            {
+                let _ = app.emit(RATE_LIMITS_EVENT, reading);
             }
             return;
         }
@@ -1034,6 +1085,19 @@ pub async fn codex_load_history(app: AppHandle, thread_id: String) -> Result<Vec
     Ok(thread_to_history(resp.get("thread").unwrap_or(&Value::Null)))
 }
 
+/// Codex's current plan usage (5-hour and weekly), read through the utility
+/// app-server so a Codex chat shows real numbers before its first turn.
+/// `None` when Codex reports no windows (e.g. an API-key login).
+#[tauri::command]
+pub async fn codex_read_rate_limits(app: AppHandle) -> Result<Option<Value>, String> {
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let util = state.util().await?;
+    let resp = util
+        .request("account/rateLimits/read", json!({ "excludeResetCreditDetails": true }))
+        .await?;
+    Ok(resp.get("rateLimits").and_then(rate_limits_reading))
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1041,6 +1105,41 @@ pub async fn codex_load_history(app: AppHandle, thread_id: String) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limits_map_to_five_hour_and_weekly() {
+        let r = rate_limits_reading(&json!({
+            "primary": { "usedPercent": 42, "windowDurationMins": 300, "resetsAt": 1798700000 },
+            "secondary": { "usedPercent": 7, "windowDurationMins": 10080, "resetsAt": 1799200000 },
+            "planType": "plus",
+        }))
+        .unwrap();
+        assert_eq!(r["engine"], "codex");
+        assert_eq!(r["five_hour"]["utilization"], 0.42);
+        assert_eq!(r["five_hour"]["resetsAt"], 1798700000);
+        assert_eq!(r["seven_day"]["utilization"], 0.07);
+        assert_eq!(r["seven_day"]["resetsAt"], 1799200000);
+        assert_eq!(r["plan_type"], "plus");
+    }
+
+    #[test]
+    fn rate_limits_placed_by_length_not_slot() {
+        // A weekly window reported as primary still lands on the weekly meter
+        let r = rate_limits_reading(&json!({
+            "primary": { "usedPercent": 30, "windowDurationMins": 10080 },
+            "secondary": null,
+        }))
+        .unwrap();
+        assert!(r["five_hour"].is_null());
+        assert_eq!(r["seven_day"]["utilization"], 0.3);
+        assert!(r["seven_day"]["resetsAt"].is_null());
+    }
+
+    #[test]
+    fn rate_limits_without_windows_is_none() {
+        assert!(rate_limits_reading(&json!({ "primary": null, "secondary": null })).is_none());
+        assert!(rate_limits_reading(&json!({})).is_none());
+    }
 
     fn file_item(status: &str) -> Value {
         json!({
@@ -1169,6 +1268,23 @@ mod tests {
     /// Live smoke test against the real Codex install. Sends one prompt and
     /// waits for a reply. Run with:
     /// cargo test --lib dfo_codex::tests::live -- --ignored --nocapture
+    /// Live: Codex answers the rate-limit read with windows Opcode can draw
+    #[tokio::test]
+    #[ignore]
+    async fn live_rate_limits_read() {
+        let home = dirs::home_dir().unwrap();
+        let p = CodexProc::spawn(None, &home.to_string_lossy(), None).await.expect("spawn");
+        let resp = p
+            .request("account/rateLimits/read", json!({ "excludeResetCreditDetails": true }))
+            .await
+            .expect("account/rateLimits/read");
+        println!("raw rateLimits: {}", resp["rateLimits"]);
+        let reading = rate_limits_reading(&resp["rateLimits"]);
+        println!("reading: {:?}", reading);
+        assert!(reading.is_some(), "Codex reported no windows");
+        p.shutdown().await;
+    }
+
     #[tokio::test]
     #[ignore]
     async fn live_prompt_round_trip() {

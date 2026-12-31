@@ -1168,6 +1168,11 @@ export const api = {
     return apiCall<any[]>("codex_load_history", { threadId });
   },
 
+  /** Codex's current plan usage ({five_hour, seven_day, plan_type}), or null */
+  async codexReadRateLimits(): Promise<any | null> {
+    return apiCall<any | null>("codex_read_rate_limits");
+  },
+
   /**
    * Lists all currently running Claude sessions
    * @returns Promise resolving to list of running Claude sessions

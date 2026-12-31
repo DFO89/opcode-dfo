@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { PromptModel } from "@/lib/dfoCodex";
+import type { ChatEngine, PromptModel } from "@/lib/dfoCodex";
+import { api } from "@/lib/api";
+import { listen } from "@/lib/tauriEvents";
 import { Cpu, Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TooltipSimple } from "@/components/ui/tooltip-modern";
@@ -47,6 +49,8 @@ interface StatusBarProps {
   selectedModel: PromptModel;
   /** Total input + output tokens across the session, for the tooltip */
   totalTokens?: number;
+  /** DFO fork: which program runs this chat; the plan meters follow it */
+  engine?: ChatEngine;
   /** Extra controls on the right side (e.g. the Conversation Mode toggle) */
   rightSlot?: React.ReactNode;
   className?: string;
@@ -208,8 +212,13 @@ function sessionCost(messages: ClaudeStreamMessage[]): number | null {
 // with utilization (0..1) and reset time (unix seconds) for the 5-hour and
 // 7-day windows. Plan limits are account-wide, so the newest reading is cached
 // app-wide and broadcast to every open status bar.
+// DFO fork (12.30.26): Codex has its own plan limits. Codex chats keep a
+// separate cache and never show Claude's numbers. Codex readings come from
+// the backend (`codex-rate-limits` event, `codex_read_rate_limits` call).
 const PLAN_USAGE_KEY = "opcode.planUsage";
 const PLAN_USAGE_EVENT = "opcode:plan-usage";
+const planKey = (engine: ChatEngine) => (engine === "codex" ? `${PLAN_USAGE_KEY}.codex` : PLAN_USAGE_KEY);
+const planEvent = (engine: ChatEngine) => (engine === "codex" ? `${PLAN_USAGE_EVENT}.codex` : PLAN_USAGE_EVENT);
 const PLAN_WARN_PERCENT = 80;
 
 interface PlanWindow {
@@ -244,22 +253,43 @@ function latestPlanUsage(messages: ClaudeStreamMessage[]): Omit<PlanUsage, "seen
   return null;
 }
 
-function readPlanUsage(): PlanUsage | null {
+function readPlanUsage(engine: ChatEngine = "claude"): PlanUsage | null {
   try {
-    const raw = localStorage.getItem(PLAN_USAGE_KEY);
+    const raw = localStorage.getItem(planKey(engine));
     return raw ? (JSON.parse(raw) as PlanUsage) : null;
   } catch {
     return null;
   }
 }
 
-function storePlanUsage(usage: PlanUsage) {
+function storePlanUsage(usage: PlanUsage, engine: ChatEngine = "claude") {
   try {
-    localStorage.setItem(PLAN_USAGE_KEY, JSON.stringify(usage));
+    localStorage.setItem(planKey(engine), JSON.stringify(usage));
   } catch {
     /* ignore */
   }
-  window.dispatchEvent(new CustomEvent(PLAN_USAGE_EVENT, { detail: usage }));
+  window.dispatchEvent(new CustomEvent(planEvent(engine), { detail: usage }));
+}
+
+/**
+ * A Codex reading from the backend. It is always fresh from Codex (never
+ * replayed history), so it replaces the cache; a missing window keeps the
+ * cached one.
+ */
+function storeCodexReading(reading: any) {
+  if (!reading || typeof reading !== "object") return;
+  const fiveHour = parseWindow(reading.five_hour);
+  const sevenDay = parseWindow(reading.seven_day);
+  if (!fiveHour && !sevenDay) return;
+  const cached = readPlanUsage("codex");
+  storePlanUsage(
+    {
+      fiveHour: fiveHour ?? cached?.fiveHour ?? null,
+      sevenDay: sevenDay ?? cached?.sevenDay ?? null,
+      seenAt: Date.now(),
+    },
+    "codex"
+  );
 }
 
 /**
@@ -413,6 +443,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   messages,
   selectedModel,
   totalTokens,
+  engine = "claude",
   rightSlot,
   className,
 }) => {
@@ -452,9 +483,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   // Plan usage: start from the app-wide cache, take this session's newest
   // reading, and follow readings from other tabs. A 1-minute tick keeps the
   // "time until reset" fresh.
-  const [planUsage, setPlanUsage] = useState<PlanUsage | null>(readPlanUsage);
+  const [planUsage, setPlanUsage] = useState<PlanUsage | null>(() => readPlanUsage(engine));
   const [, setTick] = useState(0);
-  const sessionPlan = useMemo(() => latestPlanUsage(messages), [messages]);
+  const isCodex = engine === "codex";
+  const sessionPlan = useMemo(() => (isCodex ? null : latestPlanUsage(messages)), [messages, isCodex]);
   const sessionPlanJson = sessionPlan ? JSON.stringify(sessionPlan) : null;
   const lastStoredPlanRef = useRef<string | null>(null);
   useEffect(() => {
@@ -470,14 +502,38 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     storePlanUsage(usage);
   }, [sessionPlanJson]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
+    // The engine can change before a chat's first prompt (picker): reload
+    setPlanUsage(readPlanUsage(engine));
     const onUsage = (e: Event) => setPlanUsage((e as CustomEvent<PlanUsage>).detail);
-    window.addEventListener(PLAN_USAGE_EVENT, onUsage);
+    const eventName = planEvent(engine);
+    window.addEventListener(eventName, onUsage);
     const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
     return () => {
-      window.removeEventListener(PLAN_USAGE_EVENT, onUsage);
+      window.removeEventListener(eventName, onUsage);
       window.clearInterval(id);
     };
-  }, []);
+  }, [engine]);
+  // Codex: ask for the current numbers when the chat opens, then follow
+  // Codex's own updates (it sends one during or after each turn).
+  useEffect(() => {
+    if (!isCodex) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    api
+      .codexReadRateLimits()
+      .then((r) => alive && storeCodexReading(r))
+      .catch((err) => console.warn("Could not read Codex limits:", err));
+    listen<any>("codex-rate-limits", (e) => storeCodexReading(e.payload))
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [isCodex]);
 
   // Per-session cache: result messages are not part of saved history, so keep
   // the last reported window even after the session reloads from disk.
@@ -595,11 +651,16 @@ export const StatusBar: React.FC<StatusBarProps> = ({
         </TooltipSimple>
       )}
 
+      {isCodex && !planUsage?.fiveHour && !planUsage?.sevenDay && (
+        <TooltipSimple content="No Codex usage reading yet. It appears when Codex reports its limits, at the latest after its next reply." side="top">
+          <span className="opacity-70 cursor-default whitespace-nowrap">Codex limits: no reading yet</span>
+        </TooltipSimple>
+      )}
       {planUsage?.fiveHour && (
-        <PlanMeter label="5h" longLabel="5-hour session limit" window={planUsage.fiveHour} seenAt={planUsage.seenAt} hudLabel="HP" hudKind="hp" />
+        <PlanMeter label="5h" longLabel={isCodex ? "Codex 5-hour limit" : "5-hour session limit"} window={planUsage.fiveHour} seenAt={planUsage.seenAt} hudLabel="HP" hudKind="hp" />
       )}
       {planUsage?.sevenDay && (
-        <PlanMeter label="Week" longLabel="Weekly limit" window={planUsage.sevenDay} seenAt={planUsage.seenAt} hudLabel="EN" hudKind="en" />
+        <PlanMeter label="Week" longLabel={isCodex ? "Codex weekly limit" : "Weekly limit"} window={planUsage.sevenDay} seenAt={planUsage.seenAt} hudLabel="EN" hudKind="en" />
       )}
 
       {rightSlot && <div className="ml-auto flex items-center gap-1">{rightSlot}</div>}
