@@ -829,6 +829,40 @@ fn valid_tag(tag: &str) -> bool {
     !tag.is_empty() && tag.len() <= 80 && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// A Codex model slug as `model/list` gives them (e.g. `gpt-6.3-astra`)
+fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 80
+        && model.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+/// `model/list` entries as the picker's list: visible models only,
+/// `{model, name, description, is_default}`.
+pub fn models_for_picker(resp: &Value) -> Vec<Value> {
+    resp.get("data")
+        .and_then(|d| d.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|m| !m.get("hidden").and_then(|h| h.as_bool()).unwrap_or(false))
+                .filter_map(|m| {
+                    let model = m.get("model").and_then(|v| v.as_str()).filter(|v| valid_model(v))?;
+                    let name = m
+                        .get("displayName")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(model);
+                    Some(json!({
+                        "model": model,
+                        "name": name,
+                        "description": str_of(m, "description"),
+                        "is_default": m.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false),
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Send a prompt in a Codex chat. Starts the chat (no thread id) or resumes a
 /// saved one. Output arrives on `claude-output:run:<run_tag>`, the end on
 /// `claude-complete:run:<run_tag>`. Returns the thread id.
@@ -839,10 +873,18 @@ pub async fn codex_send(
     thread_id: Option<String>,
     prompt: String,
     run_tag: String,
+    model: Option<String>,
 ) -> Result<String, String> {
     validate_dir(&project_path)?;
     if !valid_tag(&run_tag) {
         return Err("Invalid run tag".into());
+    }
+    // None = Codex's default (or the model the thread already uses)
+    let picked_model = model.filter(|m| !m.is_empty());
+    if let Some(m) = &picked_model {
+        if !valid_model(m) {
+            return Err("Invalid Codex model name".into());
+        }
     }
     let state = app.state::<Arc<CodexState>>().inner().clone();
     let thread_id = thread_id.filter(|t| !t.is_empty());
@@ -852,7 +894,7 @@ pub async fn codex_send(
         None => None,
     };
 
-    let (proc, tid, model) = match existing {
+    let (proc, tid, thread_model) = match existing {
         Some(p) => (p, thread_id.clone().unwrap(), Value::Null),
         None => {
             let p = CodexProc::spawn(Some(app.clone()), &project_path, Some(state.clone())).await?;
@@ -915,6 +957,7 @@ pub async fn codex_send(
         run.close_when_idle = false;
         run.translator.begin();
     }
+    let shown_model = picked_model.clone().map(Value::String).unwrap_or(thread_model);
     let _ = app.emit(
         &format!("claude-output:run:{}", run_tag),
         json!({
@@ -922,18 +965,18 @@ pub async fn codex_send(
             "subtype": "init",
             "engine": "codex",
             "session_id": tid,
-            "model": model,
+            "model": shown_model,
             "cwd": project_path,
         })
         .to_string(),
     );
 
-    let started = proc
-        .request(
-            "turn/start",
-            json!({ "threadId": tid, "input": [{ "type": "text", "text": prompt, "text_elements": [] }] }),
-        )
-        .await;
+    let mut turn = json!({ "threadId": tid, "input": [{ "type": "text", "text": prompt, "text_elements": [] }] });
+    if let Some(m) = &picked_model {
+        // Applies to this turn and the thread's later turns
+        turn["model"] = json!(m);
+    }
+    let started = proc.request("turn/start", turn).await;
     match started {
         Ok(resp) => {
             if let Some(turn_id) = resp.get("turn").and_then(|t| t.get("id")).and_then(|v| v.as_str()) {
@@ -1085,6 +1128,24 @@ pub async fn codex_load_history(app: AppHandle, thread_id: String) -> Result<Vec
     Ok(thread_to_history(resp.get("thread").unwrap_or(&Value::Null)))
 }
 
+/// The Codex models this account can use, for the prompt box's picker.
+#[tauri::command]
+pub async fn codex_list_models(app: AppHandle) -> Result<Vec<Value>, String> {
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let util = state.util().await?;
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..5 {
+        let resp = util.request("model/list", json!({ "cursor": cursor })).await?;
+        out.extend(models_for_picker(&resp));
+        cursor = resp.get("nextCursor").and_then(|c| c.as_str()).map(|s| s.to_string());
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 /// Codex's current plan usage (5-hour and weekly), read through the utility
 /// app-server so a Codex chat shows real numbers before its first turn.
 /// `None` when Codex reports no windows (e.g. an API-key login).
@@ -1133,6 +1194,28 @@ mod tests {
         assert!(r["five_hour"].is_null());
         assert_eq!(r["seven_day"]["utilization"], 0.3);
         assert!(r["seven_day"]["resetsAt"].is_null());
+    }
+
+    #[test]
+    fn picker_lists_visible_models_with_default() {
+        let list = models_for_picker(&json!({ "data": [
+            { "id": "a", "model": "gpt-6.3-astra", "displayName": "GPT-6.3-Astra", "description": "d", "isDefault": true, "hidden": false },
+            { "id": "b", "model": "gpt-old", "displayName": "Old", "isDefault": false, "hidden": true },
+            { "id": "c", "model": "gpt-6-luna", "displayName": "", "isDefault": false, "hidden": false },
+            { "id": "d", "model": "bad model; rm", "displayName": "Bad", "hidden": false },
+        ]}));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["model"], "gpt-6.3-astra");
+        assert_eq!(list[0]["is_default"], true);
+        assert_eq!(list[1]["name"], "gpt-6-luna"); // no display name: the slug
+    }
+
+    #[test]
+    fn model_names_are_checked() {
+        assert!(valid_model("gpt-6.3-astra"));
+        assert!(!valid_model(""));
+        assert!(!valid_model("gpt 6"));
+        assert!(!valid_model("--config=x\\y"));
     }
 
     #[test]
@@ -1285,6 +1368,24 @@ mod tests {
         p.shutdown().await;
     }
 
+    /// Live: the models Codex offers this account
+    #[tokio::test]
+    #[ignore]
+    async fn live_model_list() {
+        let home = dirs::home_dir().unwrap();
+        let p = CodexProc::spawn(None, &home.to_string_lossy(), None).await.expect("spawn");
+        let resp = p.request("model/list", json!({})).await.expect("model/list");
+        for m in resp["data"].as_array().cloned().unwrap_or_default() {
+            println!(
+                "model={} id={} name={} default={} hidden={} effort={} efforts={}",
+                m["model"], m["id"], m["displayName"], m["isDefault"], m["hidden"],
+                m["defaultReasoningEffort"], m["supportedReasoningEfforts"]
+            );
+        }
+        println!("nextCursor={}", resp["nextCursor"]);
+        p.shutdown().await;
+    }
+
     #[tokio::test]
     #[ignore]
     async fn live_prompt_round_trip() {
@@ -1318,6 +1419,41 @@ mod tests {
         let reply = p.run.lock().unwrap().translator.last_text.clone();
         println!("reply: {}", reply);
         assert!(reply.to_lowercase().contains("pong"));
+        p.shutdown().await;
+    }
+
+    /// Live: a turn that names a non-default model runs, and a resume reports it
+    #[tokio::test]
+    #[ignore]
+    async fn live_picked_model_turn() {
+        let cwd = dirs::home_dir().unwrap().join("ClaudeVault");
+        let p = CodexProc::spawn(None, &cwd.to_string_lossy(), None).await.expect("spawn");
+        let resp = p
+            .request("thread/start", json!({ "cwd": cwd, "approvalsReviewer": APPROVALS_REVIEWER, "ephemeral": true }))
+            .await
+            .expect("thread/start");
+        println!("start model: {}", resp["model"]);
+        let tid = resp["thread"]["id"].as_str().unwrap().to_string();
+        p.run.lock().unwrap().run_tag = Some("test".into());
+        let started = p
+            .request(
+                "turn/start",
+                json!({ "threadId": tid, "model": "gpt-6-luna",
+                        "input": [{ "type": "text", "text": "Reply with exactly: pong", "text_elements": [] }] }),
+            )
+            .await
+            .expect("turn/start with model");
+        println!("turn/start: {}", started);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while p.run.lock().unwrap().run_tag.is_some() {
+            assert!(Instant::now() < deadline, "no turn/completed in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let reply = p.run.lock().unwrap().translator.last_text.clone();
+        println!("reply: {}", reply);
+        assert!(reply.to_lowercase().contains("pong"));
+        let read = p.request("thread/read", json!({ "threadId": tid, "includeTurns": false })).await;
+        println!("thread/read: {:?}", read.map(|r| r["thread"].clone()));
         p.shutdown().await;
     }
 

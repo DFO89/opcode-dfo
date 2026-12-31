@@ -1139,8 +1139,19 @@ export const api = {
   // `claude-output|complete:run:<tag>` channels as a Claude run.
 
   /** Send a prompt in a Codex chat (new when threadId is empty). Returns the thread id. */
-  async codexSend(projectPath: string, threadId: string | null, prompt: string, runTag: string): Promise<string> {
-    return apiCall<string>("codex_send", { projectPath, threadId, prompt, runTag });
+  async codexSend(
+    projectPath: string,
+    threadId: string | null,
+    prompt: string,
+    runTag: string,
+    model?: string | null
+  ): Promise<string> {
+    return apiCall<string>("codex_send", { projectPath, threadId, prompt, runTag, model: model ?? null });
+  },
+
+  /** The Codex models this account can use: {model, name, description, is_default} */
+  async codexListModels(): Promise<Array<{ model: string; name: string; description: string; is_default: boolean }>> {
+    return apiCall("codex_list_models");
   },
 
   /** Stop the running Codex turn */

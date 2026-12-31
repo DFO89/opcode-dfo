@@ -27,13 +27,22 @@ import { api, type FileEntry, type SlashCommand } from "@/lib/api";
 import { isTauriRuntime } from "@/lib/apiAdapter";
 import { isAnyElementVisible } from "@/lib/domVisibility";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { engineOfModel, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
+import {
+  engineOfModel,
+  loadCodexModels,
+  readLastCodexModel,
+  storeLastCodexModel,
+  type ChatEngine,
+  type CodexModel,
+  type PromptModel,
+} from "@/lib/dfoCodex";
 
 interface FloatingPromptInputProps {
   /**
    * Callback when prompt is sent
    */
-  onSend: (prompt: string, model: PromptModel) => void;
+  /** codexModel: the Codex model slug for a Codex prompt, null = Codex's default */
+  onSend: (prompt: string, model: PromptModel, codexModel?: string | null) => void;
   /**
    * Whether the input is loading
    */
@@ -185,6 +194,9 @@ const ThinkingModeIndicator: React.FC<{ level: number; color?: string }> = ({ le
 
 type Model = {
   id: PromptModel;
+  /** DFO fork: unique picker key, and the Codex model slug for Codex entries */
+  key?: string;
+  codexModel?: string | null;
   name: string;
   description: string;
   icon: React.ReactNode;
@@ -252,14 +264,57 @@ const FloatingPromptInputInner = (
 ) => {
   const [prompt, setPrompt] = useState("");
   const [selectedModel, setSelectedModel] = useState<PromptModel>(defaultModel);
-  // DFO fork: a started chat keeps its engine; the other engine means a fresh chat
-  const pickModel = (id: PromptModel) => {
+  // DFO fork (12.30.26): every Codex model the account offers, from Codex itself.
+  // Until the list loads (or if Codex can't be reached) there is one "Codex" entry.
+  const [codexModels, setCodexModels] = useState<CodexModel[]>([]);
+  const [codexModel, setCodexModel] = useState<string | null>(readLastCodexModel);
+  useEffect(() => {
+    let alive = true;
+    loadCodexModels().then((list) => alive && setCodexModels(list));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  // The Codex model a prompt uses: the pick if Codex still offers it, else its default
+  const codexDefault = codexModels.find((m) => m.is_default)?.model ?? codexModels[0]?.model ?? null;
+  const effectiveCodexModel =
+    codexModels.length === 0
+      ? null
+      : codexModels.some((m) => m.model === codexModel)
+        ? codexModel
+        : codexDefault;
+  const pickerEntries: Model[] = codexModels.length === 0
+    ? MODELS.map((m) => ({ ...m, key: m.id }))
+    : [
+        ...MODELS.filter((m) => m.id !== "codex").map((m) => ({ ...m, key: m.id })),
+        ...codexModels.map((m) => ({
+          id: "codex" as PromptModel,
+          key: `codex:${m.model}`,
+          codexModel: m.model,
+          name: `Codex · ${m.name}`,
+          description: [m.is_default ? "Codex's default." : null, m.description || null]
+            .filter(Boolean)
+            .join(" "),
+          icon: <Zap className="h-3.5 w-3.5" />,
+          shortName: "X",
+          color: "text-emerald-500",
+        })),
+      ];
+  const isSelectedEntry = (entry: Model) =>
+    entry.id === selectedModel && (entry.id !== "codex" || !entry.codexModel || entry.codexModel === effectiveCodexModel);
+  // DFO fork: a started chat keeps its engine; the other engine means a fresh chat.
+  // Switching between Codex models stays in the chat (Codex allows it per turn).
+  const pickModel = (entry: Model) => {
     setModelPickerOpen(false);
-    if (lockedEngine && engineOfModel(id) !== lockedEngine) {
-      onSwitchEngine?.(id);
+    if (entry.id === "codex" && entry.codexModel) {
+      setCodexModel(entry.codexModel);
+      storeLastCodexModel(entry.codexModel); // a fresh chat from the switch box uses it too
+    }
+    if (lockedEngine && engineOfModel(entry.id) !== lockedEngine) {
+      onSwitchEngine?.(entry.id);
       return;
     }
-    setSelectedModel(id);
+    setSelectedModel(entry.id);
   };
   // A resumed Codex chat shows Codex in the picker
   useEffect(() => {
@@ -894,7 +949,7 @@ const FloatingPromptInputInner = (
         finalPrompt = `${finalPrompt}.\n\n${thinkingMode.phrase}.`;
       }
 
-      onSend(finalPrompt, selectedModel);
+      onSend(finalPrompt, selectedModel, selectedModel === "codex" ? effectiveCodexModel : null);
       setPrompt("");
       setCommandChip(null);
       setEmbeddedImages([]);
@@ -1061,7 +1116,7 @@ const FloatingPromptInputInner = (
     setPrompt(newPrompt.trim());
   };
 
-  const selectedModelData = MODELS.find(m => m.id === selectedModel) || MODELS[0];
+  const selectedModelData = pickerEntries.find(isSelectedEntry) || MODELS[0];
 
   // DFO fork: chip helpers
   const hasContent = Boolean(prompt.trim() || commandChip);
@@ -1196,15 +1251,15 @@ const FloatingPromptInputInner = (
                         </Button>
                       }
                       content={
-                        <div className="w-[300px] p-1">
-                          {MODELS.map((model) => (
+                        <div className="w-[300px] p-1 max-h-[60vh] overflow-y-auto">
+                          {pickerEntries.map((model) => (
                             <button
-                              key={model.id}
-                              onClick={() => pickModel(model.id)}
+                              key={model.key ?? model.id}
+                              onClick={() => pickModel(model)}
                               className={cn(
                                 "w-full flex items-start gap-3 p-3 rounded-md transition-colors text-left",
                                 "hover:bg-accent",
-                                selectedModel === model.id && "bg-accent"
+                                isSelectedEntry(model) && "bg-accent"
                               )}
                             >
                               <div className="mt-0.5">
@@ -1391,15 +1446,15 @@ const FloatingPromptInputInner = (
                       </Tooltip>
                   }
                 content={
-                  <div className="w-[300px] p-1">
-                    {MODELS.map((model) => (
+                  <div className="w-[300px] p-1 max-h-[60vh] overflow-y-auto">
+                    {pickerEntries.map((model) => (
                       <button
-                        key={model.id}
-                        onClick={() => pickModel(model.id)}
+                        key={model.key ?? model.id}
+                        onClick={() => pickModel(model)}
                         className={cn(
                           "w-full flex items-start gap-3 p-3 rounded-md transition-colors text-left",
                           "hover:bg-accent",
-                          selectedModel === model.id && "bg-accent"
+                          isSelectedEntry(model) && "bg-accent"
                         )}
                       >
                         <div className="mt-0.5">

@@ -128,7 +128,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const [forkSessionName, setForkSessionName] = useState("");
   
   // Queued prompts state
-  const [queuedPrompts, setQueuedPrompts] = useState<Array<{ id: string; prompt: string; model: PromptModel }>>([]);
+  const [queuedPrompts, setQueuedPrompts] = useState<Array<{ id: string; prompt: string; model: PromptModel; codexModel?: string | null }>>([]);
 
   // Status bar: model picked in the prompt bar (Opus by default)
   // DFO fork (12.30.26): a resumed chat keeps its engine; a new chat takes the picker's
@@ -162,7 +162,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const lastSentPromptRef = useRef<string>('');
   // DFO fork: tag of the run this chat started, so it only hears its own run
   const runTagRef = useRef<string | null>(null);
-  const queuedPromptsRef = useRef<Array<{ id: string; prompt: string; model: PromptModel }>>([]);
+  const queuedPromptsRef = useRef<Array<{ id: string; prompt: string; model: PromptModel; codexModel?: string | null }>>([]);
   const isMountedRef = useRef(true);
   const hud = useHud(); // DFO fork: HUD theme labels
   const isListeningRef = useRef(false);
@@ -806,7 +806,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
 
   // Project path selection handled by parent tab controls
 
-  const handleSendPrompt = async (prompt: string, model: PromptModel) => {
+  const handleSendPrompt = async (prompt: string, model: PromptModel, codexModel?: string | null) => {
     console.log('[ClaudeCodeSession] handleSendPrompt called with:', { prompt, model, projectPath, claudeSessionId, effectiveSession });
     
     if (!projectPath) {
@@ -820,7 +820,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       const newPrompt = {
         id: `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
         prompt,
-        model
+        model,
+        codexModel
       };
       setQueuedPrompts(prev => [...prev, newPrompt]);
       return;
@@ -1112,7 +1113,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
             
             // Small delay to ensure UI updates
             setTimeout(() => {
-              handleSendPrompt(nextPrompt.prompt, nextPrompt.model);
+              handleSendPrompt(nextPrompt.prompt, nextPrompt.model, nextPrompt.codexModel);
             }, 100);
           }
         };
@@ -1195,7 +1196,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           // in the init line and as the return value.
           setIsFirstPrompt(false);
           const threadId = currentSessionId || effectiveSession?.id || null;
-          await api.codexSend(projectPath, threadId, prompt, runTagRef.current ?? runTag);
+          await api.codexSend(projectPath, threadId, prompt, runTagRef.current ?? runTag, codexModel);
         } else if (effectiveSession && !isFirstPrompt) {
           console.log('[ClaudeCodeSession] Resuming session:', effectiveSession.id);
           trackEvent.sessionResumed(effectiveSession.id);

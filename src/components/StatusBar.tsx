@@ -63,6 +63,15 @@ interface StatusBarProps {
  */
 export function formatModelName(id?: string | null): string | null {
   if (!id) return null;
+  // DFO fork: Codex models, gpt-6.3-astra -> "GPT-6.3 Astra"
+  const gpt = id.trim().match(/^gpt-([\d.]+)(?:-(.+))?$/i);
+  if (gpt) {
+    const rest = (gpt[2] ?? "")
+      .split("-")
+      .filter(Boolean)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
+    return [`GPT-${gpt[1]}`, ...rest].join(" ");
+  }
   let s = id.toLowerCase().replace(/\[.*?\]/g, "").trim();
   const claudeAt = s.indexOf("claude-");
   if (claudeAt > 0) s = s.slice(claudeAt); // provider prefixes like "us.anthropic."
@@ -563,7 +572,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const displayModel =
     formatModelName(modelInUse) ?? formatModelName(selectedModel) ?? selectedModel;
   const inUseFamily = modelInUse ? modelFamily(modelInUse) : null;
-  const nextDiffers = !!inUseFamily && inUseFamily !== selectedModel;
+  // Codex chats: the picker names the Codex model, so there is no "next" note
+  const nextDiffers = !isCodex && !!inUseFamily && inUseFamily !== selectedModel;
 
   const modelTooltip = [
     modelInUse ? `Model in use: ${modelInUse}` : "No response yet. Next prompt uses this model.",
