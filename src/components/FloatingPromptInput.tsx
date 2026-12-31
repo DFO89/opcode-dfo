@@ -27,12 +27,13 @@ import { api, type FileEntry, type SlashCommand } from "@/lib/api";
 import { isTauriRuntime } from "@/lib/apiAdapter";
 import { isAnyElementVisible } from "@/lib/domVisibility";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { engineOfModel, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
 
 interface FloatingPromptInputProps {
   /**
    * Callback when prompt is sent
    */
-  onSend: (prompt: string, model: "sonnet" | "opus") => void;
+  onSend: (prompt: string, model: PromptModel) => void;
   /**
    * Whether the input is loading
    */
@@ -44,7 +45,7 @@ interface FloatingPromptInputProps {
   /**
    * Default model to select
    */
-  defaultModel?: "sonnet" | "opus";
+  defaultModel?: PromptModel;
   /**
    * Project path for file picker
    */
@@ -64,7 +65,14 @@ interface FloatingPromptInputProps {
   /**
    * Called with the selected model on mount and whenever it changes
    */
-  onModelChange?: (model: "sonnet" | "opus") => void;
+  onModelChange?: (model: PromptModel) => void;
+  /**
+   * DFO fork: the engine this chat already runs on. Picking a model of the
+   * other engine calls onSwitchEngine instead of changing the selection.
+   */
+  lockedEngine?: ChatEngine | null;
+  /** DFO fork: the user picked a model of the other engine in a started chat */
+  onSwitchEngine?: (model: PromptModel) => void;
   /**
    * Optional slim status bar rendered at the top of the prompt bar
    */
@@ -176,7 +184,7 @@ const ThinkingModeIndicator: React.FC<{ level: number; color?: string }> = ({ le
 };
 
 type Model = {
-  id: "sonnet" | "opus";
+  id: PromptModel;
   name: string;
   description: string;
   icon: React.ReactNode;
@@ -202,6 +210,15 @@ const MODELS: Model[] = [
     icon: <Zap className="h-3.5 w-3.5" />,
     shortName: "S",
     color: "text-primary"
+  },
+  // DFO fork (12.30.26): Codex runs the chat instead of Claude (new chats only)
+  {
+    id: "codex",
+    name: "Codex",
+    description: "OpenAI Codex runs this chat. Set per new chat",
+    icon: <Zap className="h-3.5 w-3.5" />,
+    shortName: "X",
+    color: "text-emerald-500"
   }
 ];
 
@@ -228,11 +245,27 @@ const FloatingPromptInputInner = (
     extraMenuItems,
     onModelChange,
     statusBar,
+    lockedEngine,
+    onSwitchEngine,
   }: FloatingPromptInputProps,
   ref: React.Ref<FloatingPromptInputRef>,
 ) => {
   const [prompt, setPrompt] = useState("");
-  const [selectedModel, setSelectedModel] = useState<"sonnet" | "opus">(defaultModel);
+  const [selectedModel, setSelectedModel] = useState<PromptModel>(defaultModel);
+  // DFO fork: a started chat keeps its engine; the other engine means a fresh chat
+  const pickModel = (id: PromptModel) => {
+    setModelPickerOpen(false);
+    if (lockedEngine && engineOfModel(id) !== lockedEngine) {
+      onSwitchEngine?.(id);
+      return;
+    }
+    setSelectedModel(id);
+  };
+  // A resumed Codex chat shows Codex in the picker
+  useEffect(() => {
+    if (lockedEngine === "codex" && selectedModel !== "codex") setSelectedModel("codex");
+    if (lockedEngine === "claude" && selectedModel === "codex") setSelectedModel("opus");
+  }, [lockedEngine]); // eslint-disable-line react-hooks/exhaustive-deps
   const [selectedThinkingMode, setSelectedThinkingMode] = useState<ThinkingMode>("auto");
   const [isExpanded, setIsExpanded] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -1167,10 +1200,7 @@ const FloatingPromptInputInner = (
                           {MODELS.map((model) => (
                             <button
                               key={model.id}
-                              onClick={() => {
-                                setSelectedModel(model.id);
-                                setModelPickerOpen(false);
-                              }}
+                              onClick={() => pickModel(model.id)}
                               className={cn(
                                 "w-full flex items-start gap-3 p-3 rounded-md transition-colors text-left",
                                 "hover:bg-accent",
@@ -1365,10 +1395,7 @@ const FloatingPromptInputInner = (
                     {MODELS.map((model) => (
                       <button
                         key={model.id}
-                        onClick={() => {
-                          setSelectedModel(model.id);
-                          setModelPickerOpen(false);
-                        }}
+                        onClick={() => pickModel(model.id)}
                         className={cn(
                           "w-full flex items-start gap-3 p-3 rounded-md transition-colors text-left",
                           "hover:bg-accent",

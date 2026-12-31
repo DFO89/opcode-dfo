@@ -664,6 +664,15 @@ impl CodexProc {
                     run.turn_id = Some(tid.to_string());
                 }
             }
+            // A late completion of an older turn never ends the current run
+            if method == "turn/completed" {
+                let done_id = params.get("turn").and_then(|t| t.get("id")).and_then(|v| v.as_str());
+                if let (Some(done), Some(cur)) = (done_id, run.turn_id.as_deref()) {
+                    if done != cur {
+                        return;
+                    }
+                }
+            }
             let t = run.translator.on_notification(&method, &params);
             let tag = run.run_tag.clone();
             let mut close_after = false;
@@ -906,6 +915,17 @@ pub async fn codex_interrupt(app: AppHandle, thread_id: String, run_tag: Option<
             let r = p.request("turn/interrupt", json!({ "threadId": thread_id, "turnId": turn_id })).await;
             if r.is_err() {
                 p.shutdown().await;
+                return Ok(());
+            }
+            // Wait for Codex to confirm the turn is over, so the next prompt
+            // starts clean. If it never does, end this chat's process.
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while p.run.lock().unwrap().run_tag.is_some() {
+                if Instant::now() > deadline {
+                    state.close_chat(&thread_id).await;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
             Ok(())
         }
@@ -1182,6 +1202,40 @@ mod tests {
         let reply = p.run.lock().unwrap().translator.last_text.clone();
         println!("reply: {}", reply);
         assert!(reply.to_lowercase().contains("pong"));
+        p.shutdown().await;
+    }
+
+    /// Live Stop test: start a long reply, interrupt it, the turn must end.
+    /// cargo test --bin opcode dfo_codex::tests::live_interrupt -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_interrupt_ends_turn() {
+        let cwd = dirs::home_dir().unwrap().join("ClaudeVault");
+        let p = CodexProc::spawn(None, &cwd.to_string_lossy(), None).await.expect("spawn");
+        let resp = p
+            .request("thread/start", json!({ "cwd": cwd, "approvalsReviewer": APPROVALS_REVIEWER, "ephemeral": true }))
+            .await
+            .expect("thread/start");
+        let tid = resp["thread"]["id"].as_str().unwrap().to_string();
+        p.run.lock().unwrap().run_tag = Some("test".into());
+        let started = p
+            .request(
+                "turn/start",
+                json!({ "threadId": tid, "input": [{ "type": "text", "text": "Count from 1 to 400, one number per line. No tools.", "text_elements": [] }] }),
+            )
+            .await
+            .expect("turn/start");
+        let turn_id = started["turn"]["id"].as_str().unwrap().to_string();
+        p.run.lock().unwrap().turn_id = Some(turn_id.clone());
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        p.request("turn/interrupt", json!({ "threadId": tid, "turnId": turn_id }))
+            .await
+            .expect("turn/interrupt");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while p.run.lock().unwrap().run_tag.is_some() {
+            assert!(Instant::now() < deadline, "turn did not end after interrupt");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         p.shutdown().await;
     }
 

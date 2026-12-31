@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef } from 'react';
+import { loadProjectChats } from "@/lib/dfoCodex";
 import { motion } from 'framer-motion';
 import { useTabState } from '@/hooks/useTabState';
 import { useScreenTracking } from '@/hooks/useAnalytics';
@@ -45,7 +46,7 @@ interface TabPanelProps {
 }
 
 const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
-  const { updateTab, findTabBySessionId } = useTabState();
+  const { updateTab, findTabBySessionId, createChatTab } = useTabState();
   const tabRef = useRef(tab);
   tabRef.current = tab;
   const lastStreamingRef = useRef<{ streaming: boolean; sessionId: string | null } | null>(null);
@@ -75,6 +76,11 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
     if (Object.keys(updates).length > 0) {
       updateTab(current.id, updates);
     }
+  }, [updateTab]);
+
+  // DFO fork (12.30.26): keep the tab's engine badge in step with the chat
+  const handleEngineChange = useCallback((engine: 'claude' | 'codex') => {
+    if (tabRef.current.engine !== engine) updateTab(tabRef.current.id, { engine });
   }, [updateTab]);
 
   const [projects, setProjects] = React.useState<Project[]>([]);
@@ -116,7 +122,7 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
 
   const refreshSessions = async (project: Project) => {
     try {
-      setSessions(await api.getProjectSessions(project.id));
+      setSessions(await loadProjectChats(project));
     } catch (err) {
       console.warn('Could not refresh sessions:', err);
     }
@@ -160,7 +166,7 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
     try {
       setLoading(true);
       setError(null);
-      const sessionList = await api.getProjectSessions(project.id);
+      const sessionList = await loadProjectChats(project);
       setSessions(sessionList);
       setSelectedProject(project);
       
@@ -376,6 +382,19 @@ const TabPanel: React.FC<TabPanelProps> = ({ tab, isActive }) => {
               }}
               onStreamingChange={handleStreamingChange}
               isActive={isActive}
+              initialModel={tab.initialModel}
+              onEngineChange={handleEngineChange}
+              onStartFreshChat={(model) => {
+                const path = tab.initialProjectPath || tab.sessionData?.project_path;
+                try {
+                  createChatTab(undefined, 'New Chat', path, {
+                    initialModel: model,
+                    engine: model === 'codex' ? 'codex' : 'claude',
+                  });
+                } catch (err) {
+                  console.warn('Could not open a new chat tab:', err);
+                }
+              }}
               onProjectPathChange={(path: string) => {
                 // Resumed chats keep their chat name; new chats show the folder
                 if (tab.sessionId || tab.sessionData) return;

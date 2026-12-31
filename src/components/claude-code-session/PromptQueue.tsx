@@ -1,4 +1,5 @@
 import React from 'react';
+import type { PromptModel } from "@/lib/dfoCodex";
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Clock, Sparkles, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -8,7 +9,7 @@ import { cn } from '@/lib/utils';
 interface QueuedPrompt {
   id: string;
   prompt: string;
-  model: "sonnet" | "opus";
+  model: PromptModel;
 }
 
 interface PromptQueueProps {
@@ -62,7 +63,7 @@ export const PromptQueue: React.FC<PromptQueueProps> = React.memo(({
                 <div className="flex-1 min-w-0">
                   <p className="text-sm truncate">{queuedPrompt.prompt}</p>
                   <span className="text-xs text-muted-foreground">
-                    {queuedPrompt.model === "sonnet" ? "Sonnet" : "Opus"}
+                    {queuedPrompt.model === "sonnet" ? "Sonnet" : queuedPrompt.model === "codex" ? "Codex" : "Opus"}
                   </span>
                 </div>
                 

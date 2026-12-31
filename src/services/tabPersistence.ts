@@ -22,6 +22,7 @@ interface SerializedTab {
   hasUnsavedChanges: boolean;
   order: number;
   pinned?: boolean;
+  engine?: 'claude' | 'codex';
   icon?: string;
   createdAt: string;
   updatedAt: string;
@@ -83,6 +84,7 @@ export class TabPersistenceService {
         hasUnsavedChanges: false, // Reset unsaved changes
         order: tab.order,
         pinned: tab.pinned || undefined,
+        engine: tab.engine,
         icon: tab.icon,
         createdAt: tab.createdAt instanceof Date ? tab.createdAt.toISOString() : tab.createdAt,
         updatedAt: tab.updatedAt instanceof Date ? tab.updatedAt.toISOString() : tab.updatedAt

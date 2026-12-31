@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import type { PromptModel } from "@/lib/dfoCodex";
 import { Cpu, Gauge } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TooltipSimple } from "@/components/ui/tooltip-modern";
@@ -43,7 +44,7 @@ interface StatusBarProps {
   /** Messages of this session (live stream plus loaded history) */
   messages: ClaudeStreamMessage[];
   /** Model alias picked in the prompt bar for the next prompt */
-  selectedModel: "sonnet" | "opus";
+  selectedModel: PromptModel;
   /** Total input + output tokens across the session, for the tooltip */
   totalTokens?: number;
   /** Extra controls on the right side (e.g. the Conversation Mode toggle) */

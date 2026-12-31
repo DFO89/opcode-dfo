@@ -96,9 +96,20 @@ const TabItem: React.FC<TabItemProps> = ({ tab, isActive, onClose, onClick, onCo
       onDragStart={() => setDraggedTabId?.(tab.id)}
       onDragEnd={() => setDraggedTabId?.(null)}
     >
-      {/* Tab Icon */}
-      <div className="flex-shrink-0">
+      {/* Tab Icon, plus the chat's engine badge (DFO fork 12.30.26) */}
+      <div className="flex-shrink-0 relative">
         <Icon className="w-4 h-4" />
+        {tab.type === 'chat' && tab.engine && (
+          <span
+            className={cn(
+              "absolute -bottom-1 -right-1.5 rounded-[3px] px-[2px] text-[8px] font-bold leading-[10px] border border-background",
+              tab.engine === 'codex' ? "bg-emerald-500 text-white" : "bg-orange-500 text-white"
+            )}
+            title={tab.engine === 'codex' ? 'Codex chat' : 'Claude chat'}
+          >
+            {tab.engine === 'codex' ? 'X' : 'C'}
+          </span>
+        )}
       </div>
       
       {/* Tab Title */}

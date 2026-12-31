@@ -94,6 +94,9 @@ function roleOf(message: ClaudeStreamMessage): Role {
     return "visible";
   }
 
+  // DFO fork: Codex approval cards always show; their "resolved" lines never do
+  if ((message.type as string) === "codex_approval") return "visible";
+
   // Result lines and conversation summaries render; other history entry types
   // (file snapshots and similar bookkeeping) have nothing to show.
   const type = message.type as string;

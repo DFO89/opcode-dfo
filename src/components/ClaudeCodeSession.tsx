@@ -36,6 +36,7 @@ import type { ClaudeStreamMessage } from "./AgentExecution";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTrackEvent, useComponentMetrics, useWorkflowTracking } from "@/hooks";
 import { SessionPersistenceService } from "@/services/sessionPersistence";
+import { engineLabel, engineOfModel, engineOfSession, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
 import { ChatFindBar } from "./claude-code-session/ChatFindBar";
 import {
   CHAT_FIND_EVENT,
@@ -80,6 +81,12 @@ interface ClaudeCodeSessionProps {
    * their scroll position, so the chat restores it when shown again.
    */
   isActive?: boolean;
+  /** DFO fork: model (and so engine) the picker starts on in a new chat */
+  initialModel?: PromptModel;
+  /** DFO fork: the engine this chat runs on (or will, before the first prompt) */
+  onEngineChange?: (engine: ChatEngine) => void;
+  /** DFO fork: open a fresh chat on the other engine, in a new tab */
+  onStartFreshChat?: (model: PromptModel) => void;
 }
 
 /**
@@ -95,6 +102,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   onStreamingChange,
   onProjectPathChange,
   isActive = true,
+  initialModel,
+  onEngineChange,
+  onStartFreshChat,
 }) => {
   const [projectPath] = useState(initialProjectPath || session?.project_path || "");
   const [messages, setMessages] = useState<ClaudeStreamMessage[]>([]);
@@ -118,10 +128,19 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const [forkSessionName, setForkSessionName] = useState("");
   
   // Queued prompts state
-  const [queuedPrompts, setQueuedPrompts] = useState<Array<{ id: string; prompt: string; model: "sonnet" | "opus" }>>([]);
+  const [queuedPrompts, setQueuedPrompts] = useState<Array<{ id: string; prompt: string; model: PromptModel }>>([]);
 
   // Status bar: model picked in the prompt bar (Opus by default)
-  const [selectedModel, setSelectedModel] = useState<"sonnet" | "opus">("opus");
+  // DFO fork (12.30.26): a resumed chat keeps its engine; a new chat takes the picker's
+  const startModel: PromptModel = session
+    ? (engineOfSession(session) === "codex" ? "codex" : "opus")
+    : (initialModel ?? "opus");
+  const [selectedModel, setSelectedModel] = useState<PromptModel>(startModel);
+  // Engine of a started chat (null until a new chat's first prompt)
+  const [chatEngine, setChatEngine] = useState<ChatEngine | null>(session ? engineOfSession(session) : null);
+  const chatEngineRef = useRef<ChatEngine | null>(chatEngine);
+  chatEngineRef.current = chatEngine;
+  const [pendingSwitchModel, setPendingSwitchModel] = useState<PromptModel | null>(null);
   // Bumped when a response finishes so the Conversation Mode toggle re-reads
   // the flag file (a new chat's SessionStart hook deletes it)
   const [responsesFinished, setResponsesFinished] = useState(0);
@@ -143,7 +162,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   const lastSentPromptRef = useRef<string>('');
   // DFO fork: tag of the run this chat started, so it only hears its own run
   const runTagRef = useRef<string | null>(null);
-  const queuedPromptsRef = useRef<Array<{ id: string; prompt: string; model: "sonnet" | "opus" }>>([]);
+  const queuedPromptsRef = useRef<Array<{ id: string; prompt: string; model: PromptModel }>>([]);
   const isMountedRef = useRef(true);
   const hud = useHud(); // DFO fork: HUD theme labels
   const isListeningRef = useRef(false);
@@ -186,6 +205,12 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
     queuedPromptsRef.current = queuedPrompts;
   }, [queuedPrompts]);
 
+  // DFO fork: the tab badge shows the chat's engine (a new chat: the picker's)
+  const shownEngine: ChatEngine = chatEngine ?? engineOfModel(selectedModel);
+  useEffect(() => {
+    onEngineChange?.(shownEngine);
+  }, [shownEngine, onEngineChange]);
+
   // Get effective session info (from prop or extracted) - use useMemo to ensure it updates
   const effectiveSession = useMemo(() => {
     if (session) return session;
@@ -195,10 +220,11 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         project_id: extractedSessionInfo.projectId,
         project_path: projectPath,
         created_at: Date.now(),
+        engine: chatEngine ?? undefined,
       } as Session;
     }
     return null;
-  }, [session, extractedSessionInfo, projectPath]);
+  }, [session, extractedSessionInfo, projectPath, chatEngine]);
 
   // Filter out messages that shouldn't be displayed
   const displayableMessages = useMemo(() => {
@@ -238,7 +264,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                       const toolName = toolUse.name?.toLowerCase();
                       const toolsWithWidgets = [
                         'task', 'edit', 'multiedit', 'todowrite', 'ls', 'read', 
-                        'glob', 'bash', 'write', 'grep'
+                        'glob', 'bash', 'write', 'grep', 'codex_patch'
                       ];
                       if (toolsWithWidgets.includes(toolName) || toolUse.name?.startsWith('mcp__')) {
                         willBeSkipped = true;
@@ -644,7 +670,10 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       setIsLoading(true);
       setError(null);
       
-      const history = await api.loadSessionHistory(session.id, session.project_id);
+      const isCodex = engineOfSession(session) === "codex";
+      const history = isCodex
+        ? await api.codexLoadHistory(session.id)
+        : await api.loadSessionHistory(session.id, session.project_id);
       
       // Save session data for restoration
       if (history && history.length > 0) {
@@ -652,7 +681,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
           session.id,
           session.project_id,
           session.project_path,
-          history.length
+          history.length,
+          undefined,
+          isCodex ? "codex" : undefined
         );
       }
       
@@ -682,8 +713,8 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
   };
 
   const checkForActiveSession = async () => {
-    // If we have a session prop, check if it's still active
-    if (session) {
+    // If we have a session prop, check if it's still active (Claude only)
+    if (session && engineOfSession(session) !== "codex") {
       try {
         const activeSessions = await api.listRunningClaudeSessions();
         const activeSession = activeSessions.find((s: any) => {
@@ -775,7 +806,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
 
   // Project path selection handled by parent tab controls
 
-  const handleSendPrompt = async (prompt: string, model: "sonnet" | "opus") => {
+  const handleSendPrompt = async (prompt: string, model: PromptModel) => {
     console.log('[ClaudeCodeSession] handleSendPrompt called with:', { prompt, model, projectPath, claudeSessionId, effectiveSession });
     
     if (!projectPath) {
@@ -794,6 +825,14 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       setQueuedPrompts(prev => [...prev, newPrompt]);
       return;
     }
+
+    // DFO fork (12.30.26): the first prompt fixes the chat's engine
+    const engine: ChatEngine = chatEngineRef.current ?? engineOfModel(model);
+    if (!chatEngineRef.current) {
+      chatEngineRef.current = engine;
+      setChatEngine(engine);
+    }
+    if (engine === "claude" && model === "codex") model = "opus"; // never reaches Claude as a model
 
     try {
       setIsLoading(true);
@@ -864,7 +903,9 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
                   msg.session_id,
                   projectId,
                   projectPath,
-                  messages.length
+                  messages.length,
+                  undefined,
+                  engine === "codex" ? "codex" : undefined
                 );
               }
             }
@@ -1041,7 +1082,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
             });
           }
 
-          if (effectiveSession && success) {
+          if (effectiveSession && success && engine !== "codex") {
             try {
               const settings = await api.getCheckpointSettings(
                 effectiveSession.id,
@@ -1149,7 +1190,13 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
         });
 
         // Execute the appropriate command
-        if (effectiveSession && !isFirstPrompt) {
+        if (engine === "codex") {
+          // DFO fork: Codex chat. Same run channels; the thread id comes back
+          // in the init line and as the return value.
+          setIsFirstPrompt(false);
+          const threadId = currentSessionId || effectiveSession?.id || null;
+          await api.codexSend(projectPath, threadId, prompt, runTagRef.current ?? runTag);
+        } else if (effectiveSession && !isFirstPrompt) {
           console.log('[ClaudeCodeSession] Resuming session:', effectiveSession.id);
           trackEvent.sessionResumed(effectiveSession.id);
           trackEvent.modelSelected(model);
@@ -1304,7 +1351,11 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       const sessionStartTime = messages.length > 0 ? messages[0].timestamp || Date.now() : Date.now();
       const duration = Date.now() - sessionStartTime;
       
-      await api.cancelClaudeExecution(claudeSessionId, runTagRef.current ?? undefined);
+      if (chatEngineRef.current === "codex") {
+        await api.codexInterrupt(claudeSessionId, runTagRef.current ?? undefined);
+      } else {
+        await api.cancelClaudeExecution(claudeSessionId, runTagRef.current ?? undefined);
+      }
       
       // Calculate metrics for enhanced analytics
       const metrics = sessionMetrics.current;
@@ -1500,6 +1551,10 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       const messages = messagesRef.current;
       console.log('[ClaudeCodeSession] Component unmounting, cleaning up listeners');
       isMountedRef.current = false;
+      // DFO fork: end this chat's Codex process (after its turn, if one runs)
+      if (chatEngineRef.current === "codex" && effectiveSession?.id) {
+        api.codexClose(effectiveSession.id).catch(() => {});
+      }
       isListeningRef.current = false;
       
       // Track session completion with engagement metrics
@@ -1889,8 +1944,10 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
               isLoading={isLoading}
               disabled={!projectPath}
               projectPath={projectPath}
-              defaultModel="opus"
+              defaultModel={startModel}
               onModelChange={setSelectedModel}
+              lockedEngine={chatEngine}
+              onSwitchEngine={(m) => setPendingSwitchModel(m)}
               statusBar={
                 <StatusBar
                   messages={messages}
@@ -1901,7 +1958,7 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
               }
               extraMenuItems={
                 <>
-                  {effectiveSession && (
+                  {effectiveSession && chatEngine !== "codex" && (
                     <TooltipSimple content="Session Timeline" side="top">
                       <motion.div
                         whileTap={{ scale: 0.97 }}
@@ -2030,6 +2087,36 @@ export const ClaudeCodeSession: React.FC<ClaudeCodeSessionProps> = ({
       </div>
 
       {/* Fork Dialog */}
+      {/* DFO fork (12.30.26): no mid-chat engine switch, offer a fresh chat */}
+      <Dialog open={pendingSwitchModel !== null} onOpenChange={(open) => { if (!open) setPendingSwitchModel(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Start a new {pendingSwitchModel ? engineLabel(engineOfModel(pendingSwitchModel)) : ""} chat?
+            </DialogTitle>
+            <DialogDescription>
+              This chat runs on {chatEngine ? engineLabel(chatEngine) : "its engine"} and stays on it.
+              Your pick opens a fresh chat in a new tab. To carry context across, save it to a ClaudeVault note first.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingSwitchModel(null)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                const m = pendingSwitchModel;
+                setPendingSwitchModel(null);
+                if (m) onStartFreshChat?.(m);
+              }}
+              disabled={!onStartFreshChat}
+            >
+              Start new chat
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={showForkDialog} onOpenChange={setShowForkDialog}>
         <DialogContent>
           <DialogHeader>

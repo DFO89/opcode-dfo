@@ -12,7 +12,7 @@ interface UseTabStateReturn {
   agentTabCount: number;
   
   // Operations
-  createChatTab: (projectId?: string, title?: string, projectPath?: string) => string;
+  createChatTab: (projectId?: string, title?: string, projectPath?: string, extra?: Partial<Tab>) => string;
   createAgentTab: (agentRunId: string, agentName: string) => string;
   createAgentExecutionTab: (agent: any, tabId: string, projectPath?: string) => string;
   createProjectsTab: () => string | null;
@@ -61,9 +61,10 @@ export const useTabState = (): UseTabStateReturn => {
   const chatTabCount = useMemo(() => getTabsByType('chat').length, [getTabsByType]);
   const agentTabCount = useMemo(() => getTabsByType('agent').length, [getTabsByType]);
 
-  const createChatTab = useCallback((projectId?: string, title?: string, projectPath?: string): string => {
+  const createChatTab = useCallback((projectId?: string, title?: string, projectPath?: string, extra?: Partial<Tab>): string => {
     const tabTitle = title || `Chat ${chatTabCount + 1}`;
     return addTab({
+      ...extra,
       type: 'chat',
       title: tabTitle,
       sessionId: projectId,

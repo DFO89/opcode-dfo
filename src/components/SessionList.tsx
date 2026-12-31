@@ -376,12 +376,23 @@ export const SessionList: React.FC<SessionListProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        {/* DFO fork (12.30.26): which engine runs this chat */}
+                        <span
+                          className={cn(
+                            "inline-flex items-center px-1.5 py-0.5 rounded text-caption font-medium",
+                            session.engine === "codex"
+                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                              : "bg-orange-500/15 text-orange-600 dark:text-orange-400"
+                          )}
+                        >
+                          {session.engine === "codex" ? "Codex" : "Claude"}
+                        </span>
                         {session.todo_data && (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-caption font-medium bg-primary/10 text-primary">
                             Todo
                           </span>
                         )}
-                        <button
+                        {session.engine !== "codex" && <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -392,7 +403,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                           aria-label="Delete chat"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        </button>}
                       </div>
                     </div>
                     

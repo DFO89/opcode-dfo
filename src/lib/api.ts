@@ -55,6 +55,8 @@ export interface Session {
   title?: string | null;
   /** Unix timestamp of the latest message or reply; Chats list sorts by it (DFO fork) */
   last_activity?: number;
+  /** Which program runs this chat (DFO fork, 12.30.26). Missing = Claude */
+  engine?: 'claude' | 'codex';
 }
 
 /**
@@ -1131,6 +1133,39 @@ export const api = {
    */
   async cancelClaudeExecution(sessionId?: string, runTag?: string): Promise<void> {
     return apiCall("cancel_claude_execution", { sessionId, runTag });
+  },
+
+  // DFO fork (12.30.26): Codex engine. Output arrives on the same
+  // `claude-output|complete:run:<tag>` channels as a Claude run.
+
+  /** Send a prompt in a Codex chat (new when threadId is empty). Returns the thread id. */
+  async codexSend(projectPath: string, threadId: string | null, prompt: string, runTag: string): Promise<string> {
+    return apiCall<string>("codex_send", { projectPath, threadId, prompt, runTag });
+  },
+
+  /** Stop the running Codex turn */
+  async codexInterrupt(threadId: string, runTag?: string): Promise<void> {
+    return apiCall("codex_interrupt", { threadId, runTag });
+  },
+
+  /** Answer a Codex approval card */
+  async codexAnswerApproval(threadId: string, requestId: unknown, decision: "accept" | "decline"): Promise<void> {
+    return apiCall("codex_answer_approval", { threadId, requestId, decision });
+  },
+
+  /** The chat view closed: end its Codex process (after the turn, if one is running) */
+  async codexClose(threadId: string): Promise<void> {
+    return apiCall("codex_close", { threadId });
+  },
+
+  /** Codex chats for a project folder, as chat list entries */
+  async codexListThreads(projectPath: string): Promise<Session[]> {
+    return apiCall<Session[]>("codex_list_threads", { projectPath });
+  },
+
+  /** A saved Codex chat's messages, Claude-shaped */
+  async codexLoadHistory(threadId: string): Promise<any[]> {
+    return apiCall<any[]>("codex_load_history", { threadId });
   },
 
   /**

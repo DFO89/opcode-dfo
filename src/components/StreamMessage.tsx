@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { CodexApprovalCard, CodexPatchWidget } from "./claude-code-session/CodexApprovalCard";
 import {
   Terminal,
   User,
@@ -351,6 +352,11 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
       return <SummaryWidget summary={message.summary} leafUuid={message.leafUuid} />;
     }
 
+    // DFO fork (12.30.26): Codex approval request -> yes/no card
+    if ((message as any).type === "codex_approval") {
+      return <CodexApprovalCard message={message} streamMessages={streamMessages} className={className} />;
+    }
+
     // System events: the init card (session ID, model, tools, MCP list) is
     // hidden. Only short notices Opcode adds itself (e.g. cancel) show, as one line.
     if (message.type === "system") {
@@ -429,6 +435,12 @@ const StreamMessageComponent: React.FC<StreamMessageProps> = ({ message, classNa
                         return <TaskWidget description={input.description} prompt={input.prompt} result={toolResult} />;
                       }
                       
+                      // DFO fork: Codex file change
+                      if (toolName === "codex_patch" && input?.file_path) {
+                        renderedSomething = true;
+                        return <CodexPatchWidget {...input} result={toolResult} />;
+                      }
+
                       // Edit tool
                       if (toolName === "edit" && input?.file_path) {
                         renderedSomething = true;
