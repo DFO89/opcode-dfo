@@ -1160,8 +1160,12 @@ export const api = {
     return apiCall("codex_interrupt", { threadId, runTag });
   },
 
-  /** Answer a Codex approval card */
-  async codexAnswerApproval(threadId: string, requestId: unknown, decision: "accept" | "decline"): Promise<void> {
+  /** Answer a Codex approval card. "always" = yes, and matching commands never ask again */
+  async codexAnswerApproval(
+    threadId: string,
+    requestId: unknown,
+    decision: "accept" | "always" | "decline"
+  ): Promise<void> {
     return apiCall("codex_answer_approval", { threadId, requestId, decision });
   },
 

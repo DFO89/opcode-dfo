@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, FilePen, ShieldQuestion, SquareTerminal, X } from "lucide-react";
+import { Check, CheckCheck, FilePen, ShieldQuestion, SquareTerminal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
@@ -58,7 +58,11 @@ export const CodexApprovalCard: React.FC<{
   className?: string;
 }> = ({ message, streamMessages, className }) => {
   const m = message as any;
-  const [sending, setSending] = useState<"accept" | "decline" | null>(null);
+  const [sending, setSending] = useState<"accept" | "always" | "decline" | null>(null);
+  // DFO fork (12.31.26): Codex's proposed "allow commands like this" rule.
+  // Opcode only sends it when the rule is narrow and nothing was flagged.
+  const alwaysPrefix: string[] | null =
+    !m.acp && Array.isArray(m.always_prefix) && m.always_prefix.length > 0 ? m.always_prefix : null;
   const [error, setError] = useState<string | null>(null);
 
   const resolved = streamMessages.find(
@@ -69,11 +73,12 @@ export const CodexApprovalCard: React.FC<{
   const decision: string | null | undefined = resolved ? resolved.decision : undefined;
   const isOpen = resolved === undefined;
 
-  const answer = async (d: "accept" | "decline") => {
+  const answer = async (d: "accept" | "always" | "decline") => {
     setSending(d);
     setError(null);
     try {
       if (m.acp) {
+        if (d === "always") throw new Error("Always isn't available for this agent");
         await apiCall("engine_answer", { chatId: m.chat_id, requestId: m.request_id, decision: d });
       } else {
         await api.codexAnswerApproval(m.thread_id, m.request_id, d);
@@ -154,12 +159,31 @@ export const CodexApprovalCard: React.FC<{
         <div className="text-xs text-muted-foreground">Reason: {m.reason}</div>
       )}
 
+      {isOpen && alwaysPrefix && (
+        <div className="text-xs text-muted-foreground">
+          Always = yes, and never ask again for commands starting with{" "}
+          <code className="font-mono break-all">{alwaysPrefix.join(" ")}</code>
+        </div>
+      )}
+
       {isOpen ? (
         <div className="flex items-center gap-2">
           <Button size="sm" onClick={() => answer("accept")} disabled={sending !== null} className="gap-1">
             <Check className="h-3.5 w-3.5" />
             {sending === "accept" ? "Sending..." : "Yes"}
           </Button>
+          {alwaysPrefix && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => answer("always")}
+              disabled={sending !== null}
+              className="gap-1"
+            >
+              <CheckCheck className="h-3.5 w-3.5" />
+              {sending === "always" ? "Sending..." : "Always"}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -176,6 +200,10 @@ export const CodexApprovalCard: React.FC<{
         <div className="text-xs font-medium">
           {decision === "accept" ? (
             <span className="text-emerald-600 dark:text-emerald-400">You said yes.</span>
+          ) : decision === "always" ? (
+            <span className="text-emerald-600 dark:text-emerald-400">
+              You said always. Commands like this won't ask again.
+            </span>
           ) : decision === "decline" ? (
             <span className="text-red-600 dark:text-red-400">You said no.</span>
           ) : (

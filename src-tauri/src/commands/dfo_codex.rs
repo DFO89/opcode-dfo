@@ -500,6 +500,13 @@ impl Translator {
                     .or_else(|| item.and_then(|i| i.get("command")).and_then(|c| c.as_str()))
                     .unwrap_or("")
                     .to_string();
+                // DFO fork (12.31.26): Codex's proposed "allow commands like
+                // this from now on" rule, offered as the card's Always button
+                let always: Vec<String> = params
+                    .get("proposedExecpolicyAmendment")
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
                 Some(json!({
                     "type": "codex_approval",
                     "request_id": id,
@@ -508,10 +515,82 @@ impl Translator {
                     "command": command,
                     "cwd": params.get("cwd").cloned().unwrap_or(Value::Null),
                     "reason": params.get("reason").cloned().unwrap_or(Value::Null),
+                    "always_prefix": if always.is_empty() { Value::Null } else { json!(always) },
                 }))
             }
             _ => None,
         }
+    }
+}
+
+/// DFO fork (12.31.26): the card's proposed "always allow" rule, if it's
+/// narrow enough to offer. A shell or interpreter alone, or one ending on a
+/// "run what follows" switch (`pwsh -Command`, `cmd /c`, `python -c`), would
+/// allow almost anything forever, so it gets no Always button.
+pub fn always_rule_of(card: &Value) -> Option<Vec<String>> {
+    let rule: Vec<String> = card
+        .get("always_prefix")?
+        .as_array()?
+        .iter()
+        .filter_map(|s| s.as_str().map(String::from))
+        .collect();
+    if rule.len() < 2 || rule.iter().any(|t| t.trim().is_empty()) {
+        return None;
+    }
+    let first = rule[0].rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let first = first.trim_end_matches(".exe").trim_end_matches(".cmd");
+    const RUNNERS: &[&str] = &[
+        "powershell", "pwsh", "cmd", "bash", "sh", "wsl", "python", "python3", "py", "node", "npx", "npm", "bun",
+        "uv", "git", "start", "rundll32",
+    ];
+    const SWITCHES: &[&str] = &["-command", "-c", "/c", "/k", "-e", "-encodedcommand", "-ec", "-m", "-x", "eval"];
+    if RUNNERS.contains(&first) {
+        let last = rule.last().unwrap().to_lowercase();
+        if rule.len() < 3 || SWITCHES.contains(&last.as_str()) {
+            return None;
+        }
+    }
+    Some(rule)
+}
+
+/// DFO fork (12.31.26): the prompt asks for Perplexity (`/ask-perplexity` or
+/// "ask Perplexity"), so Opcode starts the bridge before the turn. The Codex
+/// sandbox can't start it: Comet has to run as DFO to use his saved login.
+pub fn wants_perplexity(prompt: &str) -> bool {
+    let p = prompt.to_lowercase();
+    p.contains("/ask-perplexity") || p.contains("ask perplexity")
+}
+
+/// Run the bridge script (`start` | `stop`) as DFO, outside Codex's sandbox.
+async fn perplexity_bridge(app: &AppHandle, action: &str) -> Result<String, String> {
+    let script = super::dfo_engines::vault_path(app)
+        .ok_or("Opcode doesn't know where the work vault is")?
+        .join(".claude")
+        .join("skills")
+        .join("ask-perplexity")
+        .join("bridge.ps1");
+    if !script.is_file() {
+        return Err(format!("the bridge script isn't at {}", script.display()));
+    }
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .arg(action)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .map_err(|_| "the bridge script took over 30 seconds".to_string())?
+        .map_err(|e| format!("couldn't run the bridge script: {}", e))?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(if text.is_empty() { String::from_utf8_lossy(&out.stderr).trim().to_string() } else { text })
     }
 }
 
@@ -642,6 +721,12 @@ struct RunState {
     /// DFO fork (12.31.26): notes-vault files to back up before a "yes" goes
     /// through, by request id
     backups: HashMap<String, Vec<PathBuf>>,
+    /// DFO fork (12.31.26): the "always allow" rule each open command card
+    /// may save, by request id. Kept here so the window can't send its own
+    always_rules: HashMap<String, Vec<String>>,
+    /// DFO fork (12.31.26): Opcode started the Perplexity bridge for this
+    /// turn, so it stops it when the turn ends
+    bridge_started: bool,
 }
 
 pub struct CodexProc {
@@ -788,10 +873,24 @@ impl CodexProc {
             // file gets a warning and a backup before a "yes" goes through.
             let card = match (card, app) {
                 (Some(card), Some(app)) => match super::dfo_engines::guard_card_for(app, &card, &self.cwd) {
-                    super::dfo_guard::CardGuard::Show { card, backups } => {
+                    super::dfo_guard::CardGuard::Show { mut card, backups } => {
+                        let flagged = !backups.is_empty()
+                            || card.get("guard_note").and_then(|v| v.as_str()).map_or(false, |s| !s.is_empty());
+                        let always = always_rule_of(&card);
+                        let mut run = self.run.lock().unwrap();
                         if !backups.is_empty() {
-                            self.run.lock().unwrap().backups.insert(id.to_string(), backups);
+                            run.backups.insert(id.to_string(), backups);
                         }
+                        // No Always button on anything Opcode's Bastion check flagged
+                        match always.filter(|_| !flagged) {
+                            Some(rule) => {
+                                run.always_rules.insert(id.to_string(), rule);
+                            }
+                            None => {
+                                card["always_prefix"] = Value::Null;
+                            }
+                        }
+                        drop(run);
                         Some(card)
                     }
                     super::dfo_guard::CardGuard::Refuse(reason) => {
@@ -845,7 +944,7 @@ impl CodexProc {
         }
 
         // Notification
-        let (translated, tag, close_after) = {
+        let translated = {
             let mut run = self.run.lock().unwrap();
             if method == "turn/started" {
                 if let Some(tid) = params.get("turn").and_then(|t| t.get("id")).and_then(|v| v.as_str()) {
@@ -864,13 +963,27 @@ impl CodexProc {
             let t = run.translator.on_notification(&method, &params);
             let tag = run.run_tag.clone();
             let mut close_after = false;
+            let mut stop_bridge = false;
             if let Translated::Done(..) = t {
                 run.run_tag = None;
                 run.turn_id = None;
+                run.always_rules.clear();
                 close_after = run.close_when_idle;
+                stop_bridge = std::mem::take(&mut run.bridge_started);
             }
-            (t, tag, close_after)
+            (t, tag, close_after, stop_bridge)
         };
+        let (translated, tag, close_after, stop_bridge) = translated;
+        if stop_bridge {
+            if let Some(app) = app {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = perplexity_bridge(&app, "stop").await {
+                        log::warn!("Perplexity bridge stop failed: {}", e);
+                    }
+                });
+            }
+        }
         let (Some(app), Some(tag)) = (app, tag) else { return };
         match translated {
             Translated::Lines(lines) => Self::emit_lines(app, &tag, &lines),
@@ -1108,6 +1221,21 @@ pub async fn codex_send(
         .to_string(),
     );
 
+    // DFO fork (12.31.26): start the Perplexity bridge as DFO before the turn
+    if wants_perplexity(&prompt) {
+        let note = match perplexity_bridge(&app, "start").await {
+            Ok(out) => {
+                // Stop it after the turn only if this turn opened it
+                if !out.contains("already") {
+                    proc.run.lock().unwrap().bridge_started = true;
+                }
+                "Opcode started the Perplexity bridge for this prompt.".to_string()
+            }
+            Err(e) => format!("Opcode couldn't start the Perplexity bridge: {}", e),
+        };
+        CodexProc::emit_lines(&app, &run_tag, &[system_notice("notice", &note)]);
+    }
+
     let turn = turn_params(&tid, &prompt, picked_model.as_deref(), quick);
     let started = proc.request("turn/start", turn).await;
     match started {
@@ -1121,7 +1249,14 @@ pub async fn codex_send(
             Ok(tid)
         }
         Err(e) => {
-            proc.run.lock().unwrap().run_tag = None;
+            let opened = {
+                let mut run = proc.run.lock().unwrap();
+                run.run_tag = None;
+                std::mem::take(&mut run.bridge_started)
+            };
+            if opened {
+                let _ = perplexity_bridge(&app, "stop").await;
+            }
             Err(e)
         }
     }
@@ -1166,7 +1301,10 @@ pub async fn codex_interrupt(app: AppHandle, thread_id: String, run_tag: Option<
     }
 }
 
-/// DFO's answer on an approval card: "accept" or "decline", nothing else.
+/// DFO's answer on an approval card: "accept", "decline", or (DFO fork
+/// 12.31.26) "always" = yes, and save Codex's proposed rule so matching
+/// commands never ask again. The rule comes from the card Opcode showed, not
+/// from the window.
 #[tauri::command]
 pub async fn codex_answer_approval(
     app: AppHandle,
@@ -1174,8 +1312,8 @@ pub async fn codex_answer_approval(
     request_id: Value,
     decision: String,
 ) -> Result<(), String> {
-    if decision != "accept" && decision != "decline" {
-        return Err("Decision must be accept or decline".into());
+    if decision != "accept" && decision != "decline" && decision != "always" {
+        return Err("Decision must be accept, always or decline".into());
     }
     let state = app.state::<Arc<CodexState>>().inner().clone();
     let proc = state
@@ -1185,10 +1323,14 @@ pub async fn codex_answer_approval(
         .get(&thread_id)
         .cloned()
         .ok_or("This Codex chat is no longer running, so the request already expired")?;
-    let (tag, backups) = {
+    let (tag, backups, always_rule) = {
         let mut run = proc.run.lock().unwrap();
+        let rule = run.always_rules.remove(&request_id.to_string());
+        if decision == "always" && rule.is_none() {
+            return Err("This card has no Always option".into());
+        }
         run.translator.mark_answered(&request_id);
-        (run.run_tag.clone(), run.backups.remove(&request_id.to_string()).unwrap_or_default())
+        (run.run_tag.clone(), run.backups.remove(&request_id.to_string()).unwrap_or_default(), rule)
     };
     // DFO fork (12.31.26): a "yes" to a notes-vault functionality file backs
     // it up first; if any backup fails, the answer becomes "no" (fail closed)
@@ -1204,7 +1346,11 @@ pub async fn codex_answer_approval(
             }
         }
     }
-    proc.write(&json!({ "jsonrpc": "2.0", "id": request_id, "result": { "decision": decision } }))
+    let wire = match (decision.as_str(), always_rule) {
+        ("always", Some(rule)) => json!({ "acceptWithExecpolicyAmendment": { "execpolicy_amendment": rule } }),
+        _ => json!(decision),
+    };
+    proc.write(&json!({ "jsonrpc": "2.0", "id": request_id, "result": { "decision": wire } }))
         .await?;
     if let Some(tag) = tag {
         CodexProc::emit_lines(&app, &tag, &[json!({
@@ -1369,6 +1515,36 @@ pub async fn codex_read_rate_limits(app: AppHandle) -> Result<Option<Value>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rule(parts: &[&str]) -> Option<Vec<String>> {
+        always_rule_of(&json!({ "always_prefix": parts }))
+    }
+
+    #[test]
+    fn always_rule_only_when_narrow() {
+        // A specific script is fine
+        assert!(rule(&["powershell", "-NoProfile", "-File", "C:\\x\\bridge.ps1"]).is_some());
+        assert!(rule(&["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-Command", "Get-Date"]).is_some());
+        assert!(rule(&["rg", "--files"]).is_some());
+        // A shell or interpreter alone, or ending on a "run this" switch, is not
+        assert!(rule(&["powershell"]).is_none());
+        assert!(rule(&["pwsh.exe", "-NoProfile"]).is_none());
+        assert!(rule(&["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-Command"]).is_none());
+        assert!(rule(&["cmd", "/d", "/c"]).is_none());
+        assert!(rule(&["python", "-I", "-c"]).is_none());
+        assert!(rule(&["git", "push"]).is_none());
+        assert!(rule(&["ls", ""]).is_none());
+        assert!(always_rule_of(&json!({ "always_prefix": null })).is_none());
+        assert!(always_rule_of(&json!({})).is_none());
+    }
+
+    #[test]
+    fn perplexity_prompts_start_the_bridge() {
+        assert!(wants_perplexity("/ask-perplexity what fertilizer for a spider plant?"));
+        assert!(wants_perplexity("Ask Perplexity about the Codex sandbox"));
+        assert!(!wants_perplexity("what does Perplexity charge?"));
+        assert!(!wants_perplexity("say hi"));
+    }
 
     #[test]
     fn rate_limits_map_to_five_hour_and_weekly() {
