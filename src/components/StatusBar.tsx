@@ -128,6 +128,8 @@ function isSidechain(msg: ClaudeStreamMessage): boolean {
 function latestAssistantUsage(messages: ClaudeStreamMessage[]): {
   model: string | null;
   used: number | null;
+  /** DFO fork (12.31.26): chat-model replies carry the server's window (llama-server /props) */
+  window?: number | null;
 } {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
@@ -141,7 +143,7 @@ function latestAssistantUsage(messages: ClaudeStreamMessage[]): {
       (Number(usage.input_tokens) || 0) +
       (Number(usage.cache_read_input_tokens) || 0) +
       (Number(usage.cache_creation_input_tokens) || 0);
-    return { model: model || null, used };
+    return { model: model || null, used, window: Number(inner?.context_window) > 0 ? Number(inner.context_window) : null };
   }
   return { model: null, used: null };
 }
@@ -483,7 +485,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     window.addEventListener("pointerup", onUp);
   };
 
-  const { model: assistantModel, used } = useMemo(() => latestAssistantUsage(messages), [messages]);
+  const { model: assistantModel, used, window: replyWindow } = useMemo(() => latestAssistantUsage(messages), [messages]);
   const initModel = useMemo(() => latestInitModel(messages), [messages]);
   const modelInUse = assistantModel || initModel;
 
@@ -571,8 +573,12 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const contextWindow = reported?.size ?? cachedWindow ?? FALLBACK_CONTEXT_WINDOW;
   const isEstimate = !reported && cachedWindow === null;
 
-  const compactAt = compactLine(contextWindow);
-  const percent = used !== null ? Math.min(100, (used / compactAt) * 100) : 0;
+  // DFO fork (12.31.26): chat models (llama-server and the like) never compact,
+  // so their bar runs to the full window the server reported. Unknown window
+  // (Ollama, LM Studio): show the token count with an empty bar.
+  const customWindow = isCustom ? replyWindow ?? null : null;
+  const compactAt = isCustom ? customWindow ?? 0 : compactLine(contextWindow);
+  const percent = used !== null && compactAt > 0 ? Math.min(100, (used / compactAt) * 100) : 0;
   const percentLabel = used === null ? "0%" : percent < 1 && used > 0 ? "<1%" : `${Math.round(percent)}%`;
   const warn = percent > WARN_PERCENT;
 
@@ -592,7 +598,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     .filter(Boolean)
     .join(". ");
 
-  const contextTooltip = [
+  const contextTooltip = isCustom ? [
+    used === null
+      ? "No usage reported yet. It appears after the next reply."
+      : customWindow
+        ? `${used.toLocaleString()} of ${customWindow.toLocaleString()} tokens in context, as the server reported. 100% = the window is full and the server can't take more of this chat`
+        : `${used.toLocaleString()} tokens in context, as the server reported. This server doesn't report its window`,
+  ].join(". ") : [
     used === null
       ? "No usage reported yet"
       : `${used.toLocaleString()} tokens in context. 100% = auto-compaction, around ${compactAt.toLocaleString()} tokens (inferred). Full window: ${contextWindow.toLocaleString()}`,
@@ -657,8 +669,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           </div>
           <span className="font-mono text-xs">{percentLabel}</span>
           <span className="opacity-70 whitespace-nowrap">
-            to compact · {used !== null ? formatTokens(used) : "0"} of ~{formatTokens(compactAt)}
-            {isEstimate ? " (est.)" : ""}
+            {isCustom
+              ? `${used !== null ? formatTokens(used) : "0"} of ${customWindow ? formatTokens(customWindow) : "?"}`
+              : <>to compact · {used !== null ? formatTokens(used) : "0"} of ~{formatTokens(compactAt)}
+            {isEstimate ? " (est.)" : ""}</>}
           </span>
         </div>
       </TooltipSimple>

@@ -75,6 +75,11 @@ pub enum Sse {
     Thinking(String),
     Done,
     Error(String),
+    /// Tokens in context after the reply, from llama-server's `timings`
+    /// (cache_n + prompt_n + predicted_n), the number its own web page shows
+    Timings(u64),
+    /// Tokens from an OpenAI `usage` block (Ollama, LM Studio, llama-server)
+    Usage(u64),
 }
 
 /// Pull every complete `data:` line out of `buf` (keeps a partial line).
@@ -96,6 +101,22 @@ pub fn drain_sse(buf: &mut String) -> Vec<Sse> {
             let msg = err.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()).unwrap_or_else(|| err.to_string());
             out.push(Sse::Error(msg));
             continue;
+        }
+        if let Some(t) = v.get("timings").filter(|t| t.is_object()) {
+            let n: u64 = ["cache_n", "prompt_n", "predicted_n"]
+                .iter()
+                .map(|k| t.get(*k).and_then(|x| x.as_u64()).unwrap_or(0))
+                .sum();
+            if n > 0 {
+                out.push(Sse::Timings(n));
+            }
+        }
+        if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+            let part = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+            let n = u.get("total_tokens").and_then(|x| x.as_u64()).unwrap_or_else(|| part("prompt_tokens") + part("completion_tokens"));
+            if n > 0 {
+                out.push(Sse::Usage(n));
+            }
         }
         let Some(delta) = v.pointer("/choices/0/delta") else { continue };
         for key in ["reasoning_content", "reasoning"] {
@@ -124,10 +145,6 @@ pub fn request_messages(chat: &EngineChat, prompt: &str) -> Vec<Value> {
         .collect();
     msgs.push(json!({ "role": "user", "content": prompt }));
     msgs
-}
-
-fn line(engine: &str, kind: &str, content: Value) -> Value {
-    json!({ "type": kind, "engine": engine, "message": { "role": kind, "content": content } })
 }
 
 pub fn notice(engine: &str, subtype: &str, text: &str) -> Value {
@@ -161,13 +178,41 @@ pub struct Outcome {
     pub thinking: String,
     pub error: Option<String>,
     pub stopped: bool,
+    pub timings_tokens: Option<u64>,
+    pub usage_tokens: Option<u64>,
+}
+
+impl Outcome {
+    /// Tokens in context after this reply: llama-server's timings first
+    /// (they count the cached prefix), else the usage block
+    pub fn context_tokens(&self) -> Option<u64> {
+        self.timings_tokens.or(self.usage_tokens)
+    }
+}
+
+/// The server's context window. llama-server answers `GET /props`
+/// (outside `/v1`) with `default_generation_settings.n_ctx`. Ollama and
+/// LM Studio have no such call, so their window stays unknown.
+pub async fn context_window(e: &EngineEntry) -> Option<u64> {
+    let base = e.base_url.trim_end_matches('/');
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    let req = with_key(client().ok()?.get(format!("{}/props", root)), e).timeout(std::time::Duration::from_secs(3));
+    let v: Value = req.send().await.ok()?.json().await.ok()?;
+    window_from_props(&v)
+}
+
+pub fn window_from_props(v: &Value) -> Option<u64> {
+    v.pointer("/default_generation_settings/n_ctx")
+        .or_else(|| v.get("n_ctx"))
+        .and_then(|x| x.as_u64())
+        .filter(|n| *n > 0)
 }
 
 /// Stream one reply from the server. No app needed, so it can be tested
 /// against a real or fake server.
 pub async fn stream_chat(e: &EngineEntry, model: &str, messages: Vec<Value>, cancel: Arc<Notify>) -> Outcome {
     let mut out = Outcome::default();
-    let body = json!({ "model": model, "messages": messages, "stream": true });
+    let body = json!({ "model": model, "messages": messages, "stream": true, "stream_options": { "include_usage": true } });
     let url = format!("{}/chat/completions", e.base_url);
     let req = match client() {
         Ok(c) => with_key(c.post(&url), e).json(&body),
@@ -210,6 +255,8 @@ pub async fn stream_chat(e: &EngineEntry, model: &str, messages: Vec<Value>, can
                             match ev {
                                 Sse::Text(s) => out.text.push_str(&s),
                                 Sse::Thinking(s) => out.thinking.push_str(&s),
+                                Sse::Timings(n) => out.timings_tokens = Some(n),
+                                Sse::Usage(n) => out.usage_tokens = Some(n),
                                 Sse::Done => break 'read,
                                 Sse::Error(m) => {
                                     out.error = Some(format!("{}: {}", e.name, m));
@@ -242,6 +289,12 @@ pub async fn run_turn(app: AppHandle, e: EngineEntry, mut chat: EngineChat, prom
     let _ = chats::save(&app, &chat);
 
     let o = stream_chat(&e, &chat.model, messages, cancel).await;
+    let used = o.context_tokens();
+    if used.is_some() {
+        if let Some(w) = context_window(&e).await {
+            chat.context_window = Some(w);
+        }
+    }
 
     // Show and save what arrived
     let mut content = Vec::new();
@@ -252,10 +305,10 @@ pub async fn run_turn(app: AppHandle, e: EngineEntry, mut chat: EngineChat, prom
         content.push(json!({ "type": "text", "text": o.text }));
     }
     if !content.is_empty() {
-        emit(&app, &run_tag, &line(&engine, "assistant", json!(content)));
+        emit(&app, &run_tag, &chats::assistant_line(&engine, &chat.model, json!(content), used, chat.context_window));
     }
     if !o.text.is_empty() || !o.thinking.is_empty() {
-        chat.turns.push(Turn { role: "assistant".into(), text: o.text.clone(), thinking: o.thinking.clone(), ..Default::default() });
+        chat.turns.push(Turn { role: "assistant".into(), text: o.text.clone(), thinking: o.thinking.clone(), context_tokens: used, ..Default::default() });
     }
     chat.updated_at = chats::now_secs();
     let _ = chats::save(&app, &chat);
@@ -292,6 +345,14 @@ mod tests {
             vec![Sse::Thinking("hm".into()), Sse::Text("Hel".into()), Sse::Text("lo".into()), Sse::Done]
         );
         assert!(buf.starts_with("data: {")); // the partial line waits for more
+        // The last chunks carry the token counts
+        let mut t = String::from(
+            "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}],\"timings\":{\"cache_n\":13,\"prompt_n\":15,\"predicted_n\":2}}\n\
+             data: {\"choices\":[],\"usage\":{\"prompt_tokens\":28,\"completion_tokens\":2,\"total_tokens\":30}}\n",
+        );
+        assert_eq!(drain_sse(&mut t), vec![Sse::Timings(30), Sse::Usage(30)]);
+        assert_eq!(window_from_props(&json!({ "default_generation_settings": { "n_ctx": 65536 } })), Some(65536));
+        assert_eq!(window_from_props(&json!({ "build_info": "x" })), None);
         let mut e = String::from("data: {\"error\":{\"message\":\"model not loaded\"}}\n");
         assert_eq!(drain_sse(&mut e), vec![Sse::Error("model not loaded".into())]);
     }
@@ -326,6 +387,8 @@ mod tests {
         println!("text: {:?}\nthinking chars: {}\nerror: {:?}", o.text, o.thinking.len(), o.error);
         assert!(o.error.is_none());
         assert!(o.text.to_lowercase().contains("pong"));
+        println!("context tokens: {:?}, window: {:?}", o.context_tokens(), context_window(&e).await);
+        assert!(o.context_tokens().is_some());
         // Stop: a cancel before the first chunk ends the stream as stopped
         let n = Arc::new(Notify::new());
         n.notify_one();

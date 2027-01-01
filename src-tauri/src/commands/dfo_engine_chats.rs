@@ -25,6 +25,9 @@ pub struct Turn {
     /// Tool steps and notes shown in the chat (Claude-shaped lines), not sent to the model
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Value>,
+    /// Tokens in context after this reply, as the server reported them
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -44,6 +47,22 @@ pub struct EngineChat {
     pub agent_session_id: Option<String>,
     #[serde(default)]
     pub turns: Vec<Turn>,
+    /// The server's context window, last time it was read (llama-server `/props`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
+/// A reply line for the chat view. It carries the model and, when the server
+/// reported them, the tokens in context and the window, for the context bar.
+pub fn assistant_line(engine: &str, model: &str, content: Value, used: Option<u64>, window: Option<u64>) -> Value {
+    let mut msg = json!({ "role": "assistant", "content": content, "model": model });
+    if let Some(n) = used {
+        msg["usage"] = json!({ "input_tokens": n });
+    }
+    if let Some(w) = window {
+        msg["context_window"] = json!(w);
+    }
+    json!({ "type": "assistant", "engine": engine, "message": msg })
 }
 
 pub fn now_secs() -> u64 {
@@ -151,10 +170,7 @@ pub fn to_history(chat: &EngineChat) -> Vec<Value> {
             content.push(json!({ "type": "text", "text": t.text }));
         }
         if !content.is_empty() {
-            out.push(json!({
-                "type": "assistant", "engine": engine,
-                "message": { "role": "assistant", "content": content }
-            }));
+            out.push(assistant_line(&engine, &chat.model, json!(content), t.context_tokens, chat.context_window));
         }
     }
     out
