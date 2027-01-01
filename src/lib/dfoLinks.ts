@@ -7,8 +7,30 @@
  * markdown, settings), plus window.open calls.
  */
 import { apiCall, isTauriRuntime } from './apiAdapter';
+import { defaultUrlTransform } from 'react-markdown';
 
-const EXTERNAL = /^(https?:|mailto:)/i;
+const EXTERNAL = /^(https?:|mailto:|obsidian:)/i;
+/**
+ * DFO fork (12.31.26): links to files on this computer (Codex writes note links
+ * as "C:\\...\\X.md"). They open in Obsidian (notes in a vault), Explorer
+ * (folders) or the file's default app; programs are only shown, never run.
+ */
+export const LOCAL_LINK = /^(file:|[a-zA-Z]:[\\/]|\\\\)/;
+
+/**
+ * For ReactMarkdown's urlTransform: its default blanks any link whose "scheme"
+ * it doesn't know, and "C:" reads as one, so local links became blank links.
+ */
+export function keepLocalLinks(url: string): string {
+  return LOCAL_LINK.test(url) || /^obsidian:/i.test(url) ? url : defaultUrlTransform(url);
+}
+
+function openLocal(link: string): void {
+  apiCall<void>('open_local_path', { link }).catch((err) => {
+    console.error('Could not open local link:', err);
+    window.alert(String(err));
+  });
+}
 
 function openExternal(url: string): void {
   if (!isTauriRuntime()) {
@@ -27,11 +49,14 @@ function handleLinkClick(event: MouseEvent): void {
   const target = event.target as Element | null;
   const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
   if (!anchor) return;
-  const href = anchor.getAttribute('href') || '';
-  if (!EXTERNAL.test(href)) return;
+  const href = (anchor.getAttribute('href') || '').trim();
+  if (href.startsWith('#')) return; // in-page anchors
+  // Nothing below may navigate Opcode's own window: a blank or relative link
+  // used to reload the whole app (DFO: "it just reboots opcode")
   event.preventDefault();
   event.stopPropagation();
-  openExternal(anchor.href);
+  if (EXTERNAL.test(href)) openExternal(anchor.href);
+  else if (LOCAL_LINK.test(href)) openLocal(href);
 }
 
 let installed = false;

@@ -309,6 +309,7 @@ fn main() {
             commands::dfo_sessions::get_session_title,
             commands::dfo_search::search_chat_text,
             commands::dfo_links::open_external_url,
+            commands::dfo_links::open_local_path,
             commands::dfo_attachments::save_pasted_image,
             // DFO: Codex engine
             commands::dfo_codex::codex_send,

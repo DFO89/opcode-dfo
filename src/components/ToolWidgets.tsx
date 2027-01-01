@@ -61,6 +61,7 @@ import * as Diff from 'diff';
 import { Card, CardContent } from "@/components/ui/card";
 import { detectLinks, makeLinksClickable } from "@/lib/linkDetector";
 import ReactMarkdown from "react-markdown";
+import { keepLocalLinks } from "@/lib/dfoLinks";
 import { open } from "@tauri-apps/plugin-shell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
@@ -2190,7 +2191,7 @@ export const WebSearchWidget: React.FC<{
                 if (section.type === 'text') {
                   return (
                     <div key={idx} className="prose prose-sm dark:prose-invert max-w-none">
-                      <ReactMarkdown>{section.content as string}</ReactMarkdown>
+                      <ReactMarkdown urlTransform={keepLocalLinks}>{section.content as string}</ReactMarkdown>
                     </div>
                   );
                 } else if (section.type === 'links' && Array.isArray(section.content)) {
