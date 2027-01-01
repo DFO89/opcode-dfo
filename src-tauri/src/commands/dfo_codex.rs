@@ -992,6 +992,13 @@ impl CodexProc {
             Translated::Done(lines, ok) => {
                 Self::emit_lines(app, &tag, &lines);
                 let _ = app.emit(&format!("claude-complete:run:{}", tag), ok);
+                // DFO fork (12.31.26): Codex never names chats run through
+                // app-server, so a nameless chat gets a name like Claude chats
+                if ok {
+                    if let Some(tid) = self.run.lock().unwrap().thread_id.clone() {
+                        maybe_name_codex_thread(app.clone(), tid);
+                    }
+                }
                 if close_after {
                     let thread_id = self.run.lock().unwrap().thread_id.clone();
                     if let Some(tid) = thread_id {
@@ -1483,6 +1490,63 @@ pub async fn codex_load_history(app: AppHandle, thread_id: String) -> Result<Vec
     Ok(thread_to_history(resp.get("thread").unwrap_or(&Value::Null)))
 }
 
+/// DFO fork (12.31.26): Codex doesn't name chats run through app-server (only
+/// 3 names in `session_index.jsonl` against dozens of chats), so the Chats list
+/// showed first messages. After a reply, a nameless chat gets a name from the
+/// same Haiku namer Claude chats use, saved with Codex's own `thread/name/set`,
+/// so Codex keeps it too. Checked once per chat per app run.
+pub(crate) fn maybe_name_codex_thread(app: AppHandle, thread_id: String) {
+    if !valid_thread_id(&thread_id) {
+        return;
+    }
+    if let Ok(mut set) = super::dfo_autotitle::handled().lock() {
+        if !set.insert(format!("codex:{}", thread_id)) {
+            return;
+        }
+    }
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = name_codex_thread(&app, &thread_id).await {
+            log::warn!("Codex auto-name skipped for {}: {}", thread_id, e);
+        }
+    });
+}
+
+fn thread_name(resp: &Value) -> Option<String> {
+    resp.get("thread")
+        .and_then(|t| t.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+async fn name_codex_thread(app: &AppHandle, thread_id: &str) -> Result<(), String> {
+    let state = app.state::<Arc<CodexState>>().inner().clone();
+    let util = state.util().await?;
+    let resp = util.request("thread/read", json!({ "threadId": thread_id, "includeTurns": true })).await?;
+    if thread_name(&resp).is_some() {
+        return Ok(());
+    }
+    let lines = thread_to_history(resp.get("thread").unwrap_or(&Value::Null));
+    let context = super::dfo_autotitle::opening_from_messages(&lines).ok_or("no messages to name it from")?;
+    let name = super::dfo_autotitle::ask_for_name(app, &context).await?;
+
+    // A name may have landed while the namer ran: it wins
+    let now = util.request("thread/read", json!({ "threadId": thread_id, "includeTurns": false })).await?;
+    if thread_name(&now).is_some() {
+        return Ok(());
+    }
+    // The chat's own process holds the thread; fall back to the utility one
+    let owner = state.chats.lock().await.get(thread_id).cloned().filter(|p| p.alive.load(Ordering::SeqCst));
+    let via = owner.unwrap_or(util);
+    via.request("thread/name/set", json!({ "threadId": thread_id, "name": name })).await?;
+    log::info!("Auto-named Codex chat {}: {}", thread_id, name);
+    let _ = app.emit(
+        super::dfo_autotitle::TITLE_CHANGED_EVENT,
+        super::dfo_autotitle::TitleChanged { session_id: thread_id.to_string(), title: name },
+    );
+    Ok(())
+}
+
 /// The Codex models this account can use, for the prompt box's picker.
 #[tauri::command]
 pub async fn codex_list_models(app: AppHandle) -> Result<Vec<Value>, String> {
@@ -1899,6 +1963,50 @@ mod tests {
         assert!(!after.iter().any(|t| str_of(t, "id") == tid), "deleted chat still listed");
         let read = util.request("thread/read", json!({ "threadId": tid, "includeTurns": false })).await;
         println!("thread/read after delete: {:?}", read.err());
+        util.shutdown().await;
+    }
+
+    /// Live: after a reply, a chat takes a name through `thread/name/set`
+    /// (the chat's own process, as auto-naming does), the name reads back,
+    /// and the opening text for the namer comes out of `thread/read`.
+    /// Deletes its chat after.
+    #[tokio::test]
+    #[ignore]
+    async fn live_thread_name_set() {
+        let dir = std::env::temp_dir().join("codex-tests").join("name-set");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let p = CodexProc::spawn(None, &cwd, None).await.expect("spawn");
+        let resp = p
+            .request("thread/start", thread_params(json!({ "cwd": cwd }), true, true, r"C:\Users\test\ClaudeVault"))
+            .await
+            .expect("thread/start");
+        let tid = resp["thread"]["id"].as_str().unwrap().to_string();
+        p.run.lock().unwrap().run_tag = Some("test".into());
+        p.request("turn/start", turn_params(&tid, "What is a good name for a pet spider? One line.", None, true))
+            .await
+            .expect("turn/start");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while p.run.lock().unwrap().run_tag.is_some() {
+            assert!(Instant::now() < deadline, "no turn/completed in time");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let util = CodexProc::spawn(None, &cwd, None).await.expect("util");
+        let read = util.request("thread/read", json!({ "threadId": tid, "includeTurns": true })).await.expect("thread/read");
+        println!("name before: {:?}", thread_name(&read));
+        assert!(thread_name(&read).is_none());
+        let opening = super::super::dfo_autotitle::opening_from_messages(&thread_to_history(&read["thread"])).expect("opening text");
+        println!("opening text:\n{}", opening);
+        assert!(opening.starts_with("User: What is a good name for a pet spider?") && opening.contains("Assistant: "));
+        p.request("thread/name/set", json!({ "threadId": tid, "name": "Pet Spider Names" })).await.expect("thread/name/set");
+        let after = util.request("thread/read", json!({ "threadId": tid, "includeTurns": false })).await.expect("thread/read 2");
+        println!("name after: {:?}", thread_name(&after));
+        assert_eq!(thread_name(&after).as_deref(), Some("Pet Spider Names"));
+        let listed = list_threads_in(&util, &cwd).await.expect("thread/list");
+        let row = listed.iter().find(|t| str_of(t, "id") == tid).expect("listed");
+        assert_eq!(thread_to_session(row, &cwd)["title"], "Pet Spider Names");
+        p.shutdown().await;
+        util.request("thread/delete", json!({ "threadId": tid })).await.expect("thread/delete");
         util.shutdown().await;
     }
 

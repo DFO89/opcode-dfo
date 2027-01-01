@@ -40,13 +40,13 @@ const NAMER_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TitleChanged {
-    session_id: String,
-    title: String,
+pub(crate) struct TitleChanged {
+    pub session_id: String,
+    pub title: String,
 }
 
 /// Sessions already named (or being named) during this app run.
-fn handled() -> &'static Mutex<HashSet<String>> {
+pub(crate) fn handled() -> &'static Mutex<HashSet<String>> {
     static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     SET.get_or_init(|| Mutex::new(HashSet::new()))
 }
@@ -114,20 +114,32 @@ async fn name_session(app: &AppHandle, path: &Path, session_id: &str) -> Result<
 fn opening_text(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let reader = BufReader::new(file);
-    let mut users: Vec<String> = Vec::new();
-    let mut reply: Option<String> = None;
-
+    let mut msgs: Vec<serde_json::Value> = Vec::new();
     for (i, line) in reader.lines().enumerate() {
-        if i >= MAX_LINES_READ || (users.len() >= MAX_USER_MESSAGES && reply.is_some()) {
+        if i >= MAX_LINES_READ || msgs.len() >= 60 {
             break;
         }
         let Ok(line) = line else { continue };
-        let is_user = line.contains("\"type\":\"user\"");
-        let is_assistant = line.contains("\"type\":\"assistant\"");
-        if !(is_user || is_assistant) {
+        if !(line.contains("\"type\":\"user\"") || line.contains("\"type\":\"assistant\"")) {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            msgs.push(v);
+        }
+    }
+    opening_from_messages(&msgs)
+}
+
+/// The opening text from Claude-shaped chat lines (a Claude Code file, or a
+/// Codex thread turned into the same shape by `thread_to_history`).
+pub(crate) fn opening_from_messages(msgs: &[serde_json::Value]) -> Option<String> {
+    let mut users: Vec<String> = Vec::new();
+    let mut reply: Option<String> = None;
+
+    for v in msgs {
+        if users.len() >= MAX_USER_MESSAGES && reply.is_some() {
+            break;
+        }
         if v.get("isMeta").and_then(|m| m.as_bool()).unwrap_or(false) {
             continue;
         }
@@ -239,7 +251,7 @@ fn cut(text: &str, max: usize) -> String {
 
 /// Runs a quick Haiku call (no tools, hooks, MCP, skills, or saved session)
 /// and returns the cleaned name.
-async fn ask_for_name(app: &AppHandle, context: &str) -> Result<String, String> {
+pub(crate) async fn ask_for_name(app: &AppHandle, context: &str) -> Result<String, String> {
     let claude = crate::claude_binary::find_claude_binary(app)?;
     let prompt = format!(
         "Name this chat in 3 to 7 words, Title Case, like a note title. Name the \
