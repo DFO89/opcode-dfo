@@ -143,11 +143,11 @@ export function engineInfo(engine?: string | null): EngineInfo {
       label: name,
       cardLabel: name,
       badge: name.slice(0, 1).toUpperCase() || "?",
-      badgeClass: kind === "acp" ? "bg-violet-500 text-white" : "bg-slate-500 text-white",
+      badgeClass: kind === "acp" ? "bg-violet-500 text-white" : "bg-blue-600 text-white",
       cardClass:
         kind === "acp"
           ? "bg-violet-500/15 text-violet-600 dark:text-violet-400"
-          : "bg-slate-500/15 text-slate-600 dark:text-slate-300",
+          : "bg-blue-600/15 text-blue-600 dark:text-blue-400",
       title: `${name} chat (${kind === "acp" ? "ACP agent" : "chat model, no file access"})`,
     };
   }

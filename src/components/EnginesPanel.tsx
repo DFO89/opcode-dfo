@@ -29,7 +29,7 @@ import { resetDefaultProjectPath } from "@/lib/dfoHome";
 
 // Proposed starting points for the address box
 const OPENAI_PRESETS: Array<{ name: string; url: string }> = [
-  { name: "Qwen 4 (llama-server)", url: "http://127.0.0.1:8181/v1" },
+  { name: "Qwen 4", url: "http://127.0.0.1:8181/v1" },
   { name: "Ollama", url: "http://localhost:11434/v1" },
   { name: "LM Studio", url: "http://localhost:1234/v1" },
 ];

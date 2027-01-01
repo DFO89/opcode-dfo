@@ -33,7 +33,7 @@ import {
   type ChatSearchHit,
 } from "@/lib/dfoChatSearch";
 import type { Session, ClaudeMdFile } from "@/lib/api";
-import { engineInfo } from "@/lib/dfoEngines";
+import { engineInfo, isCustomEngine } from "@/lib/dfoEngines";
 import { api } from "@/lib/api";
 import { forgetQuickThread } from "@/lib/dfoCodex";
 
@@ -258,6 +258,8 @@ export const SessionList: React.FC<SessionListProps> = ({
       if (onCodex(session)) {
         await api.codexDeleteThread(session.id);
         forgetQuickThread(session.id);
+      } else if (isCustomEngine(session.engine)) {
+        await api.engineChatDelete(session.id);
       } else {
         await deleteSessionPermanently(session.project_id, session.id);
       }
@@ -405,7 +407,7 @@ export const SessionList: React.FC<SessionListProps> = ({
                             Todo
                           </span>
                         )}
-                        {(engineInfo(session.engine).engine === "claude" || onCodex(session)) && <button
+                        {(engineInfo(session.engine).engine === "claude" || onCodex(session) || isCustomEngine(session.engine)) && <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -485,12 +487,16 @@ export const SessionList: React.FC<SessionListProps> = ({
                   "{pendingName}"
                 </p>
                 <p>
-                  This permanently deletes the chat from your computer. It can't be undone, and the
-                  chat will also disappear from{" "}
-                  <span className="font-mono">
-                    {pendingDelete && onCodex(pendingDelete) ? "codex resume" : "claude --resume"}
-                  </span>{" "}
-                  in the terminal.
+                  This permanently deletes the chat from your computer. It can't be undone
+                  {pendingDelete && isCustomEngine(pendingDelete.engine) ? "." : (
+                    <>
+                      , and the chat will also disappear from{" "}
+                      <span className="font-mono">
+                        {pendingDelete && onCodex(pendingDelete) ? "codex resume" : "claude --resume"}
+                      </span>{" "}
+                      in the terminal.
+                    </>
+                  )}
                 </p>
               </div>
             </DialogDescription>

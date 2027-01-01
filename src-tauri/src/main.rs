@@ -329,6 +329,7 @@ fn main() {
             commands::dfo_engine_chats::engine_send,
             commands::dfo_engine_chats::engine_interrupt,
             commands::dfo_engine_chats::engine_close,
+            commands::dfo_engine_chats::engine_chat_delete,
             commands::dfo_engine_chats::engine_list_models,
             commands::dfo_engine_chats::engine_chats_list,
             commands::dfo_engine_chats::engine_chat_history,

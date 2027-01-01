@@ -374,7 +374,7 @@ const FloatingPromptInputInner = (
     const base = {
       id,
       icon: <Zap className="h-3.5 w-3.5" />,
-      color: e.kind === "acp" ? "text-violet-500" : "text-slate-400",
+      color: e.kind === "acp" ? "text-violet-500" : "text-blue-500",
     };
     const models = e.kind === "openai" ? customModelLists[e.id] ?? [] : [];
     if (models.length === 0) {

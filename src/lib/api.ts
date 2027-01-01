@@ -1200,6 +1200,11 @@ export const api = {
     return apiCall("engine_close", { chatId });
   },
 
+  /** Delete a custom-engine chat for good */
+  async engineChatDelete(chatId: string): Promise<void> {
+    return apiCall("engine_chat_delete", { chatId });
+  },
+
   /** Custom-engine chats started in a project folder */
   async engineChatsList(projectPath: string): Promise<Session[]> {
     return apiCall<Session[]>("engine_chats_list", { projectPath });

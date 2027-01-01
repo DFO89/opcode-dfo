@@ -222,6 +222,9 @@ impl EngineRuns {
     pub fn end(&self, run_tag: &str) {
         self.runs.lock().unwrap().remove(run_tag);
     }
+    pub fn is_running(&self, chat_id: &str) -> bool {
+        self.runs.lock().unwrap().values().any(|(c, _)| c == chat_id)
+    }
     pub fn stop(&self, run_tag: &str) -> bool {
         match self.runs.lock().unwrap().get(run_tag) {
             Some((_, n)) => {
@@ -321,6 +324,21 @@ pub async fn engine_interrupt(app: AppHandle, run_tag: String) -> Result<(), Str
 pub async fn engine_close(app: AppHandle, chat_id: String) -> Result<(), String> {
     super::dfo_acp::close(&app, &chat_id).await;
     Ok(())
+}
+
+/// Delete a custom-engine chat for good (its file in Opcode's app data). Refused while a reply runs.
+#[tauri::command]
+pub async fn engine_chat_delete(app: AppHandle, chat_id: String) -> Result<(), String> {
+    let p = file(&app, &chat_id)?;
+    if app.state::<EngineRuns>().is_running(&chat_id) {
+        return Err("This chat is still answering. Stop it first, then delete.".into());
+    }
+    super::dfo_acp::close(&app, &chat_id).await;
+    match std::fs::remove_file(&p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not delete the chat: {}", e)),
+    }
 }
 
 /// Models a custom engine offers, for the picker (empty for ACP agents)
