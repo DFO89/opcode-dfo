@@ -271,7 +271,10 @@ pub fn named_files(prompt: &str, folders: &[PathBuf]) -> Vec<PathBuf> {
 /// earlier in this chat. Empty when it names none.
 pub fn read_for_prompt(prompt: &str, known_folders: &[PathBuf]) -> Reading {
     let mut paths = find_paths(prompt);
-    for p in named_files(prompt, known_folders) {
+    // A folder named in this same message counts too ("<folder> give me 3 lines on the brief")
+    let mut known: Vec<PathBuf> = known_folders.to_vec();
+    known.extend(paths.iter().filter(|p| p.is_dir()).cloned());
+    for p in named_files(prompt, &known) {
         if !paths.contains(&p) {
             paths.push(p);
         }
@@ -376,6 +379,9 @@ mod tests {
         assert!(named_files("the brief", &[]).is_empty(), "no folder read yet");
         let got = read_for_prompt("what does the brief say?", &known);
         assert!(got.attached.contains("The brief.") && got.note.contains("Project Brief"));
+        // Folder and plain name in one message (DFO's screenshot, 12.31.26)
+        let one = read_for_prompt(&format!("\"{}\"\ngive me 3 lines on the brief.", root.display()), &[]);
+        assert!(one.attached.contains("The brief.") && one.attached.contains("folder, "), "{}", one.note);
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 }
