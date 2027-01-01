@@ -15,7 +15,9 @@ const EXTERNAL = /^(https?:|mailto:|obsidian:)/i;
  * as "C:\\...\\X.md"). They open in Obsidian (notes in a vault), Explorer
  * (folders) or the file's default app; programs are only shown, never run.
  */
-export const LOCAL_LINK = /^(file:|[a-zA-Z]:[\\/]|\\\\)/;
+// The Markdown reader hands backslashes over as %5C ("C:%5CUsers%5C..."), so
+// those count too (12.31.26 fix missed it: backslash links stayed blank)
+export const LOCAL_LINK = /^(file:|[a-zA-Z]:([\\/]|%5c)|\\\\|%5c%5c)/i;
 
 /**
  * For ReactMarkdown's urlTransform: its default blanks any link whose "scheme"

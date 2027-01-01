@@ -190,6 +190,10 @@ mod local_link_tests {
         let enc = f.to_string_lossy().replace(' ', "%20");
         assert_eq!(link_to_path(&enc), Some(f.clone()));
         assert_eq!(link_to_path(&format!("file:///{}", enc)), Some(f.clone()));
+        // What the chat window really sends: backslashes as %5C (1.1.27)
+        let pct = f.to_string_lossy().replace('\\', "%5C").replace(' ', "%20");
+        assert!(pct.contains("%5C"));
+        assert_eq!(link_to_path(&pct), Some(f.clone()));
         assert_eq!(link_to_path(&format!("{}:3", f.display())), Some(f.clone()));
         assert_eq!(link_to_path(&format!("<{}:3:1>", f.display())), Some(f.clone()));
         assert_eq!(link_to_path(&dir.to_string_lossy()), Some(dir.clone()));
