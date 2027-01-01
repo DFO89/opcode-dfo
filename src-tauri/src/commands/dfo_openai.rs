@@ -135,14 +135,19 @@ pub fn drain_sse(buf: &mut String) -> Vec<Sse> {
     out
 }
 
-/// The messages sent to the model: the saved turns plus the new prompt
+/// DFO fork (12.31.26, DFO ask): sent first in every chat-model request.
+/// Without it Qwen 4 didn't know where it ran (it called itself "Claude on
+/// the web") and never used code blocks, so "put it in a text box" failed.
+pub const CHAT_RULES: &str = "You are a local AI model running on DFO's own computer, inside Opcode, a desktop chat app. Call him DFO. Your replies are shown as Markdown. Whenever DFO asks for a text box, a copy box, a code box, or anything he can copy and paste (a prompt, an email, a command, code), put that text inside a fenced code block (three backticks on their own line before and after) so Opcode shows it with a Copy button. Keep any explanation outside the block. You can't open files, folders, web pages or programs, even when DFO gives you a path: say so in one line and ask him to paste the contents, or to use a Claude or Codex chat in Opcode, which can read files. Never use em dashes. Don't make up details; say when you don't know.";
+
+/// The messages sent to the model: Opcode's rules, the saved turns, the new prompt
 pub fn request_messages(chat: &EngineChat, prompt: &str) -> Vec<Value> {
-    let mut msgs: Vec<Value> = chat
+    let mut msgs: Vec<Value> = vec![json!({ "role": "system", "content": CHAT_RULES })];
+    msgs.extend(chat
         .turns
         .iter()
         .filter(|t| (t.role == "user" || t.role == "assistant") && !t.text.trim().is_empty())
-        .map(|t| json!({ "role": t.role, "content": t.text }))
-        .collect();
+        .map(|t| json!({ "role": t.role, "content": t.text })));
     msgs.push(json!({ "role": "user", "content": prompt }));
     msgs
 }
@@ -363,9 +368,10 @@ mod tests {
         c.turns.push(Turn { role: "user".into(), text: "one".into(), ..Default::default() });
         c.turns.push(Turn { role: "assistant".into(), text: "two".into(), thinking: "secret".into(), ..Default::default() });
         let m = request_messages(&c, "three");
-        assert_eq!(m.len(), 3);
-        assert_eq!(m[1], json!({ "role": "assistant", "content": "two" }));
-        assert_eq!(m[2]["content"], "three");
+        assert_eq!(m.len(), 4);
+        assert_eq!(m[0], json!({ "role": "system", "content": CHAT_RULES }));
+        assert_eq!(m[2], json!({ "role": "assistant", "content": "two" }));
+        assert_eq!(m[3]["content"], "three");
     }
 
     #[test]
