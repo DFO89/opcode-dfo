@@ -271,6 +271,11 @@ fn cut(text: &str, max: usize) -> String {
 /// and returns the cleaned name.
 pub(crate) async fn ask_for_name(app: &AppHandle, context: &str) -> Result<String, String> {
     let claude = crate::claude_binary::find_claude_binary(app)?;
+    ask_for_name_with(&claude, context).await
+}
+
+/// The namer itself, given where `claude` is (no app needed, for one-off runs)
+pub(crate) async fn ask_for_name_with(claude: &str, context: &str) -> Result<String, String> {
     let prompt = format!(
         "Name this chat in 3 to 7 words, Title Case, like a note title. Name the \
          actual topic or task, not the tools used. No quotes, no ending \
@@ -278,7 +283,7 @@ pub(crate) async fn ask_for_name(app: &AppHandle, context: &str) -> Result<Strin
         context
     );
 
-    let mut cmd = super::claude::create_command_with_env(&claude);
+    let mut cmd = super::claude::create_command_with_env(claude);
     cmd.args([
         "-p",
         "--model",

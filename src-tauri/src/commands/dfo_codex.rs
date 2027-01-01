@@ -2035,6 +2035,51 @@ mod tests {
         util.shutdown().await;
     }
 
+    /// One-off (DFO yes, 12.31.26): name every Codex chat that has no name,
+    /// with the same namer new chats use. `OPCODE_CLAUDE=<path to claude>`,
+    /// `OPCODE_DRY=1` to only list what it would do.
+    #[tokio::test]
+    #[ignore]
+    async fn backfill_codex_names() {
+        let claude = std::env::var("OPCODE_CLAUDE").expect("set OPCODE_CLAUDE");
+        let dry = std::env::var("OPCODE_DRY").is_ok();
+        let home = dirs::home_dir().unwrap().to_string_lossy().into_owned();
+        let util = CodexProc::spawn(None, &home, None).await.expect("spawn");
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..20 {
+            let resp = util.request("thread/list", json!({ "limit": 100, "sortKey": "updated_at", "cursor": cursor })).await.expect("thread/list");
+            all.extend(resp["data"].as_array().cloned().unwrap_or_default());
+            cursor = resp.get("nextCursor").and_then(|c| c.as_str()).map(|s| s.to_string());
+            if cursor.is_none() { break; }
+        }
+        let (mut named, mut skipped, mut failed) = (0, 0, 0);
+        println!("threads listed: {}", all.len());
+        for t in &all {
+            let id = str_of(t, "id").to_string();
+            let cwd = str_of(t, "cwd").to_string();
+            let has = t.get("name").and_then(|v| v.as_str()).map_or(false, |s| !s.trim().is_empty());
+            if has || t.get("ephemeral").and_then(|e| e.as_bool()).unwrap_or(false) { skipped += 1; continue; }
+            if cwd.to_lowercase().contains("\\temp\\codex-tests") { println!("SKIP test chat {}", id); skipped += 1; continue; }
+            let read = match util.request("thread/read", json!({ "threadId": id, "includeTurns": true })).await {
+                Ok(r) => r, Err(e) => { println!("FAIL read {}: {}", id, e); failed += 1; continue; }
+            };
+            let Some(opening) = super::super::dfo_autotitle::opening_from_messages(&thread_to_history(&read["thread"])) else {
+                println!("SKIP empty {}", id); skipped += 1; continue;
+            };
+            if dry { println!("WOULD NAME {} ({} chars of opening)", id, opening.len()); continue; }
+            let name = match super::super::dfo_autotitle::ask_for_name_with(&claude, &opening).await {
+                Ok(n) => n, Err(e) => { println!("FAIL namer {}: {}", id, e); failed += 1; continue; }
+            };
+            match util.request("thread/name/set", json!({ "threadId": id, "name": name })).await {
+                Ok(_) => { println!("NAMED {} -> {}", id, name); named += 1; }
+                Err(e) => { println!("FAIL set {} ({}): {}", id, name, e); failed += 1; }
+            }
+        }
+        println!("named {}, skipped {}, failed {}", named, skipped, failed);
+        util.shutdown().await;
+    }
+
     /// Live: a Quick chat in its own empty folder starts fast, replies, and
     /// `thread/list` by that folder finds it (how the Chats list shows it)
     #[tokio::test]
