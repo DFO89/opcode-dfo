@@ -314,6 +314,8 @@ fn main() {
             commands::dfo_codex::codex_send,
             commands::dfo_codex::codex_interrupt,
             commands::dfo_codex::codex_answer_approval,
+            commands::dfo_always::always_allowed_list,
+            commands::dfo_always::always_allowed_remove,
             commands::dfo_codex::codex_close,
             commands::dfo_codex::codex_delete_thread,
             commands::dfo_codex::codex_list_threads,

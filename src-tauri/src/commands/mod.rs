@@ -3,6 +3,7 @@ pub mod claude;
 pub mod conversation_mode;
 pub mod dfo_attachments;
 pub mod dfo_codex;
+pub mod dfo_always;
 pub mod dfo_engines;
 pub mod dfo_engine_chats;
 pub mod dfo_openai;

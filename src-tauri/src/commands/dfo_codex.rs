@@ -516,6 +516,7 @@ impl Translator {
                     "cwd": params.get("cwd").cloned().unwrap_or(Value::Null),
                     "reason": params.get("reason").cloned().unwrap_or(Value::Null),
                     "always_prefix": if always.is_empty() { Value::Null } else { json!(always) },
+                    "actions": params.get("commandActions").cloned().unwrap_or(Value::Null),
                 }))
             }
             _ => None,
@@ -723,7 +724,7 @@ struct RunState {
     backups: HashMap<String, Vec<PathBuf>>,
     /// DFO fork (12.31.26): the "always allow" rule each open command card
     /// may save, by request id. Kept here so the window can't send its own
-    always_rules: HashMap<String, Vec<String>>,
+    always_rules: HashMap<String, (Vec<String>, String)>,
     /// DFO fork (12.31.26): Opcode started the Perplexity bridge for this
     /// turn, so it stops it when the turn ends
     bridge_started: bool,
@@ -884,7 +885,8 @@ impl CodexProc {
                         // No Always button on anything Opcode's Bastion check flagged
                         match always.filter(|_| !flagged) {
                             Some(rule) => {
-                                run.always_rules.insert(id.to_string(), rule);
+                                let label = super::dfo_always::label_from_card(&card, &rule);
+                                run.always_rules.insert(id.to_string(), (rule, label));
                             }
                             None => {
                                 card["always_prefix"] = Value::Null;
@@ -1347,7 +1349,11 @@ pub async fn codex_answer_approval(
         }
     }
     let wire = match (decision.as_str(), always_rule) {
-        ("always", Some(rule)) => json!({ "acceptWithExecpolicyAmendment": { "execpolicy_amendment": rule } }),
+        ("always", Some((rule, label))) => {
+            // For Settings > Always allowed: plain label and date
+            super::dfo_always::remember(&app, &rule, label);
+            json!({ "acceptWithExecpolicyAmendment": { "execpolicy_amendment": rule } })
+        }
         _ => json!(decision),
     };
     proc.write(&json!({ "jsonrpc": "2.0", "id": request_id, "result": { "decision": wire } }))

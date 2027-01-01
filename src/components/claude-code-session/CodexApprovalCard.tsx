@@ -167,6 +167,7 @@ export const CodexApprovalCard: React.FC<{
       )}
 
       {isOpen ? (
+        <div className="space-y-1.5">
         <div className="flex items-center gap-2">
           <Button size="sm" onClick={() => answer("accept")} disabled={sending !== null} className="gap-1">
             <Check className="h-3.5 w-3.5" />
@@ -195,6 +196,12 @@ export const CodexApprovalCard: React.FC<{
             {sending === "decline" ? "Sending..." : "No"}
           </Button>
           {error && <span className="text-xs text-destructive">{error}</span>}
+        </div>
+        {alwaysPrefix && (
+          <div className="text-xs text-muted-foreground">
+            You can undo this anytime in Settings &gt; Always allowed.
+          </div>
+        )}
         </div>
       ) : (
         <div className="text-xs font-medium">

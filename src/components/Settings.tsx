@@ -29,6 +29,7 @@ import { ProxySettings } from "./ProxySettings";
 import { useTrackEvent } from "@/hooks";
 import { AppearancePanel } from "./AppearancePanel";
 import { ChatGptPanel } from "./ChatGptPanel";
+import { AlwaysAllowedPanel } from "./AlwaysAllowedPanel";
 import { EnginesPanel } from "./EnginesPanel";
 import { VoiceTab } from "./VoiceTab";
 import { analytics } from "@/lib/analytics";
@@ -403,6 +404,7 @@ export const Settings: React.FC<SettingsProps> = ({
               <TabsTrigger value="voice" className="py-2.5 px-3 flex-none">Voice</TabsTrigger>
               <TabsTrigger value="engines" className="py-2.5 px-3 flex-none">Engines</TabsTrigger>
               <TabsTrigger value="chatgpt" className="py-2.5 px-3 flex-none">ChatGPT</TabsTrigger>
+              <TabsTrigger value="always" className="py-2.5 px-3 flex-none">Always allowed</TabsTrigger>
               <TabsTrigger value="permissions" className="py-2.5 px-3 flex-none">Permissions</TabsTrigger>
               <TabsTrigger value="environment" className="py-2.5 px-3 flex-none">Environment</TabsTrigger>
               <TabsTrigger value="advanced" className="py-2.5 px-3 flex-none">Advanced</TabsTrigger>
@@ -426,6 +428,11 @@ export const Settings: React.FC<SettingsProps> = ({
             {/* Send to ChatGPT destinations (DFO fork) */}
             <TabsContent value="chatgpt" className="mt-6">
               <ChatGptPanel />
+            </TabsContent>
+
+            {/* Codex "Always" choices, with Remove (DFO fork 12.31.26) */}
+            <TabsContent value="always" className="mt-6">
+              <AlwaysAllowedPanel />
             </TabsContent>
 
             {/* Appearance (DFO theme panel) */}
