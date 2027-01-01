@@ -45,6 +45,7 @@ import {
   customIdOf,
   isCustomEngine,
   onEnginesChanged,
+  shortModelName,
   type CustomEngine,
 } from "@/lib/dfoEngines";
 import { apiCall } from "@/lib/apiAdapter";
@@ -389,9 +390,9 @@ const FloatingPromptInputInner = (
       ...base,
       key: `${id}:${m}`,
       codexModel: m,
-      name: `${e.name} · ${m}`,
+      name: `${e.name} · ${shortModelName(m)}`,
       description: "Chat model: no file or shell access",
-      shortName: m.slice(0, 12),
+      shortName: shortModelName(m).slice(0, 12),
     }));
   });
   const pickerEntries: Model[] = (codexModels.length === 0

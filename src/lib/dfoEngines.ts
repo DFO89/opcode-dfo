@@ -126,6 +126,12 @@ export function findCustomEngine(engine: CustomEngineId): CustomEngine | undefin
   return cache.find((e) => e.id === id);
 }
 
+/** DFO fork (12.31.26): a model id that is a file path (llama-server) shows as its file name, minus .gguf and the split-part suffix */
+export function shortModelName(id: string): string {
+  const file = id.split(/[\\/]/).pop() || id;
+  return file.replace(/\.gguf$/i, "").replace(/-\d{5}-of-\d{5}$/i, "") || id;
+}
+
 export function engineInfo(engine?: string | null): EngineInfo {
   if (isCustomEngine(engine)) {
     const e = findCustomEngine(engine);

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { runsOnCodex, type ChatEngine, type PromptModel } from "@/lib/dfoCodex";
-import { engineInfo, isCustomEngine } from "@/lib/dfoEngines";
+import { engineInfo, isCustomEngine, shortModelName } from "@/lib/dfoEngines";
 import { api } from "@/lib/api";
 import { listen } from "@/lib/tauriEvents";
 import { Cpu, Gauge } from "lucide-react";
@@ -577,7 +577,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const warn = percent > WARN_PERCENT;
 
   // DFO fork: in a Codex chat the "model" is the picked Codex model, not "Codex"
-  const nextModel: string = isCodex ? codexModel ?? selectedModel : isCustom ? codexModel ?? engineInfo(engine).label : selectedModel;
+  const nextModel: string = isCodex ? codexModel ?? selectedModel : isCustom ? (codexModel ? shortModelName(codexModel) : engineInfo(engine).label) : selectedModel;
   const displayModel =
     formatModelName(modelInUse) ?? formatModelName(nextModel) ?? nextModel;
   const inUseFamily = modelInUse ? modelFamily(modelInUse) : null;
