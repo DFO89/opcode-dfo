@@ -25,6 +25,13 @@ pub struct Turn {
     /// Tool steps and notes shown in the chat (Claude-shaped lines), not sent to the model
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Value>,
+    /// User turns: what Opcode read from paths in the prompt, sent to the
+    /// model under the prompt (not shown in the chat)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub attached: String,
+    /// User turns: the one-line notice saying what Opcode read
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub attached_note: String,
     /// Tokens in context after this reply, as the server reported them
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
@@ -159,6 +166,9 @@ pub fn to_history(chat: &EngineChat) -> Vec<Value> {
                 "type": "user", "engine": engine,
                 "message": { "role": "user", "content": [{ "type": "text", "text": t.text }] }
             }));
+            if !t.attached_note.is_empty() {
+                out.push(json!({ "type": "system", "subtype": "notice", "engine": engine, "result": t.attached_note }));
+            }
             continue;
         }
         out.extend(t.steps.iter().cloned());

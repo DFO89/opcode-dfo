@@ -7,6 +7,7 @@ pub mod dfo_always;
 pub mod dfo_engines;
 pub mod dfo_engine_chats;
 pub mod dfo_openai;
+pub mod dfo_path_reader;
 pub mod dfo_acp;
 pub mod dfo_guard;
 pub mod dfo_search;

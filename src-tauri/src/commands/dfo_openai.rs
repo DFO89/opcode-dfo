@@ -138,17 +138,27 @@ pub fn drain_sse(buf: &mut String) -> Vec<Sse> {
 /// DFO fork (12.31.26, DFO ask): sent first in every chat-model request.
 /// Without it Qwen 4 didn't know where it ran (it called itself "Claude on
 /// the web") and never used code blocks, so "put it in a text box" failed.
-pub const CHAT_RULES: &str = "You are a local AI model running on DFO's own computer, inside Opcode, a desktop chat app. Call him DFO. Your replies are shown as Markdown. Whenever DFO asks for a text box, a copy box, a code box, or anything he can copy and paste (a prompt, an email, a command, code), put that text inside a fenced code block (three backticks on their own line before and after) so Opcode shows it with a Copy button. Keep any explanation outside the block. You can't open files, folders, web pages or programs, even when DFO gives you a path: say so in one line and ask him to paste the contents, or to use a Claude or Codex chat in Opcode, which can read files. Never use em dashes. Don't make up details; say when you don't know.";
+pub const CHAT_RULES: &str = "You are a local AI model running on DFO's own computer, inside Opcode, a desktop chat app. Call him DFO. Your replies are shown as Markdown. Whenever DFO asks for a text box, a copy box, a code box, or anything he can copy and paste (a prompt, an email, a command, code), put that text inside a fenced code block (three backticks on their own line before and after) so Opcode shows it with a Copy button. Keep any explanation outside the block. When DFO's message names a file or folder on his computer, Opcode reads it for you and adds what it found under his message, starting with [Opcode read these paths...]: use that, and don't tell him you can't see it. PDFs, images and other non-text files arrive as names and sizes only. To read a file inside a folder, DFO pastes that file's full path in his next message: ask him for it, never offer to open it yourself. You can't open anything yourself (files, folders, web pages, programs). If he names a path and nothing was added, Opcode couldn't find it: say so in one line and ask him to check the path or paste the contents. Never use em dashes. Don't make up details; say when you don't know.";
 
-/// The messages sent to the model: Opcode's rules, the saved turns, the new prompt
-pub fn request_messages(chat: &EngineChat, prompt: &str) -> Vec<Value> {
+/// A turn as the model sees it: the text, plus anything Opcode read for it
+fn model_text(text: &str, attached: &str) -> String {
+    if attached.is_empty() {
+        text.to_string()
+    } else {
+        format!("{}\n\n{}", text, attached)
+    }
+}
+
+/// The messages sent to the model: Opcode's rules, the saved turns, the new
+/// prompt (with what Opcode read from any paths it names)
+pub fn request_messages(chat: &EngineChat, prompt: &str, attached: &str) -> Vec<Value> {
     let mut msgs: Vec<Value> = vec![json!({ "role": "system", "content": CHAT_RULES })];
     msgs.extend(chat
         .turns
         .iter()
         .filter(|t| (t.role == "user" || t.role == "assistant") && !t.text.trim().is_empty())
-        .map(|t| json!({ "role": t.role, "content": t.text })));
-    msgs.push(json!({ "role": "user", "content": prompt }));
+        .map(|t| json!({ "role": t.role, "content": model_text(&t.text, &t.attached) })));
+    msgs.push(json!({ "role": "user", "content": model_text(prompt, attached) }));
     msgs
 }
 
@@ -286,10 +296,16 @@ pub async fn stream_chat(e: &EngineEntry, model: &str, messages: Vec<Value>, can
 pub async fn run_turn(app: AppHandle, e: EngineEntry, mut chat: EngineChat, prompt: String, run_tag: String, cancel: Arc<Notify>) {
     let engine = chats::engine_tag(&e.id);
     let started = std::time::Instant::now();
-    let messages = request_messages(&chat, &prompt);
+    // Paths in the prompt: Opcode reads them (read-only) for the model
+    let p2 = prompt.clone();
+    let reading = tokio::task::spawn_blocking(move || super::dfo_path_reader::read_for_prompt(&p2)).await.unwrap_or_default();
+    if !reading.note.is_empty() {
+        emit(&app, &run_tag, &notice(&engine, "notice", &reading.note));
+    }
+    let messages = request_messages(&chat, &prompt, &reading.attached);
 
     // The prompt is saved even if the reply fails, like Claude and Codex chats
-    chat.turns.push(Turn { role: "user".into(), text: prompt.clone(), ..Default::default() });
+    chat.turns.push(Turn { role: "user".into(), text: prompt.clone(), attached: reading.attached, attached_note: reading.note, ..Default::default() });
     chat.updated_at = chats::now_secs();
     let _ = chats::save(&app, &chat);
 
@@ -367,7 +383,7 @@ mod tests {
         let mut c = chats::new_chat("a", "C:/x", "m");
         c.turns.push(Turn { role: "user".into(), text: "one".into(), ..Default::default() });
         c.turns.push(Turn { role: "assistant".into(), text: "two".into(), thinking: "secret".into(), ..Default::default() });
-        let m = request_messages(&c, "three");
+        let m = request_messages(&c, "three", "");
         assert_eq!(m.len(), 4);
         assert_eq!(m[0], json!({ "role": "system", "content": CHAT_RULES }));
         assert_eq!(m[2], json!({ "role": "assistant", "content": "two" }));
@@ -378,6 +394,22 @@ mod tests {
     fn model_ids_from_list() {
         let v = json!({ "data": [{ "id": "qwen4" }, { "id": "" }, { "x": 1 }] });
         assert_eq!(model_ids(&v), vec!["qwen4".to_string()]);
+    }
+
+    /// Live: `OPCODE_TEST_OPENAI_URL=... OPCODE_TEST_PROMPT="<a prompt naming a path>" cargo test --bin opcode live_path -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_path_reading() {
+        let url = std::env::var("OPCODE_TEST_OPENAI_URL").expect("set OPCODE_TEST_OPENAI_URL");
+        let prompt = std::env::var("OPCODE_TEST_PROMPT").expect("set OPCODE_TEST_PROMPT");
+        let e = EngineEntry { id: "t".into(), name: "test".into(), base_url: url, ..Default::default() };
+        let model = list_models(&e).await.expect("model list").first().cloned().expect("a model");
+        let r = super::super::dfo_path_reader::read_for_prompt(&prompt);
+        println!("NOTE: {}\nATTACHED ({} chars):\n{}", r.note, r.attached.len(), r.attached.chars().take(1500).collect::<String>());
+        let c = chats::new_chat("t", "C:/x", &model);
+        let o = stream_chat(&e, &model, request_messages(&c, &prompt, &r.attached), Arc::new(Notify::new())).await;
+        println!("\nREPLY:\n{}\nerror: {:?}", o.text, o.error);
+        assert!(o.error.is_none());
     }
 
     /// Live: `OPCODE_TEST_OPENAI_URL=http://127.0.0.1:8181/v1 cargo test --bin opcode live_openai -- --ignored --nocapture`
