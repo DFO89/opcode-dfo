@@ -247,15 +247,71 @@ const ConversationRow: React.FC<{
   );
 };
 
+/**
+ * DFO fork (12.31.26): the colors a Codex chat really shows right now, as hex,
+ * so each swatch matches the chat instead of a fixed green. Read from a hidden
+ * probe inside .dfo-engine-codex, the same CSS the chats use.
+ */
+const CODEX_PROBES = {
+  accent: "var(--color-primary)",
+  user: "var(--dfo-user-text, var(--color-foreground))",
+  assistant: "var(--dfo-assistant-text, var(--color-foreground))",
+  prompt: "var(--dfo-prompt-text, var(--color-foreground))",
+} as const;
+type CodexShown = Record<keyof typeof CODEX_PROBES, string>;
+
+function toHex(css: string): string {
+  const c = document.createElement("canvas");
+  c.width = c.height = 1;
+  const ctx = c.getContext("2d");
+  if (!ctx) return "";
+  ctx.fillStyle = "#000";
+  ctx.fillStyle = css;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return "#" + [r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("");
+}
+
+function readCodexColors(): CodexShown {
+  const wrap = document.createElement("div");
+  wrap.className = "dfo-engine-codex";
+  wrap.style.cssText = "position:absolute;visibility:hidden;pointer-events:none";
+  const out = {} as CodexShown;
+  document.body.appendChild(wrap);
+  try {
+    for (const k of Object.keys(CODEX_PROBES) as Array<keyof CodexShown>) {
+      const p = document.createElement("span");
+      p.style.color = CODEX_PROBES[k];
+      wrap.appendChild(p);
+      out[k] = toHex(getComputedStyle(p).color);
+    }
+  } finally {
+    wrap.remove();
+  }
+  return out;
+}
+
+function useCodexShown(deps: unknown): CodexShown | null {
+  const [shown, setShown] = useState<CodexShown | null>(null);
+  useEffect(() => {
+    // After the theme's style vars are applied for this change
+    const id = requestAnimationFrame(() => setShown(readCodexColors()));
+    return () => cancelAnimationFrame(id);
+  }, [deps]);
+  return shown;
+}
+
 /** DFO fork (12.30.26): one color of the Codex chat profile. Empty = automatic. */
 const CodexColorRow: React.FC<{
   id: string;
   label: string;
   hint: string;
   color: string;
+  /** The color the chat shows now (12.31.26) */
+  shown?: string;
   autoLabel: string;
   onColor: (v: string) => void;
-}> = ({ id, label, hint, color, autoLabel, onColor }) => {
+}> = ({ id, label, hint, color, shown, autoLabel, onColor }) => {
   const [hexDraft, setHexDraft] = useState(color);
   useEffect(() => setHexDraft(color), [color]);
   return (
@@ -268,7 +324,7 @@ const CodexColorRow: React.FC<{
         <input
           type="color"
           aria-label={`Codex ${label}`}
-          value={color || "#34c77b"}
+          value={color || shown || "#000000"}
           onChange={(e) => onColor(e.target.value)}
           className="h-9 w-10 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
         />
@@ -352,6 +408,8 @@ export const AppearancePanel: React.FC = () => {
     renameSavedTheme,
     deleteSavedTheme,
   } = useTheme();
+  // DFO fork (12.31.26): what a Codex chat shows now, re-read on any look change
+  const codexShown = useCodexShown(JSON.stringify([theme, customColors, appearance]));
 
   // Saved themes: name box for saving, inline rename, and a two-click delete.
   const [newName, setNewName] = useState("");
@@ -824,6 +882,7 @@ export const AppearancePanel: React.FC = () => {
           label="Accent and glow"
           hint="Reply box tint, the glow around messages, buttons"
           color={appearance.codexAccentColor}
+          shown={codexShown?.accent}
           autoLabel="Auto: theme accent, green"
           onColor={(v) => setAppearance({ codexAccentColor: v })}
         />
@@ -832,6 +891,7 @@ export const AppearancePanel: React.FC = () => {
           label="Your sent messages"
           hint="Your messages in a Codex chat"
           color={appearance.codexUserTextColor}
+          shown={codexShown?.user}
           autoLabel={appearance.userTextColor ? "Auto: your color, green" : "Auto: theme default"}
           onColor={(v) => setAppearance({ codexUserTextColor: v })}
         />
@@ -840,6 +900,7 @@ export const AppearancePanel: React.FC = () => {
           label="Codex's replies"
           hint="Everything Codex writes back"
           color={appearance.codexAssistantTextColor}
+          shown={codexShown?.assistant}
           autoLabel="Auto: same as Claude's replies"
           onColor={(v) => setAppearance({ codexAssistantTextColor: v })}
         />
@@ -848,6 +909,7 @@ export const AppearancePanel: React.FC = () => {
           label="Prompt box"
           hint="The text while you type in a Codex chat"
           color={appearance.codexPromptTextColor}
+          shown={codexShown?.prompt}
           autoLabel="Auto: same as Claude chats"
           onColor={(v) => setAppearance({ codexPromptTextColor: v })}
         />

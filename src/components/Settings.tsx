@@ -395,7 +395,9 @@ export const Settings: React.FC<SettingsProps> = ({
         <div className="flex-1 overflow-y-auto p-6">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
             {/* DFO fork: wrap instead of a fixed 10-column grid so tabs never overlap when narrow */}
-            <TabsList className="flex flex-wrap justify-start w-full mb-6 h-auto p-1 gap-1">
+            {/* DFO fork (12.31.26): the tab bar stays at the top while the page scrolls */}
+            <div className="sticky top-0 z-20 -mx-6 -mt-6 mb-6 px-6 pt-6 pb-2 bg-background">
+            <TabsList className="flex flex-wrap justify-start w-full h-auto p-1 gap-1">
               <TabsTrigger value="general" className="py-2.5 px-3 flex-none">General</TabsTrigger>
               <TabsTrigger value="appearance" className="py-2.5 px-3 flex-none">Appearance</TabsTrigger>
               <TabsTrigger value="voice" className="py-2.5 px-3 flex-none">Voice</TabsTrigger>
@@ -409,6 +411,7 @@ export const Settings: React.FC<SettingsProps> = ({
               <TabsTrigger value="storage" className="py-2.5 px-3 flex-none">Storage</TabsTrigger>
               <TabsTrigger value="proxy" className="py-2.5 px-3 flex-none">Proxy</TabsTrigger>
             </TabsList>
+            </div>
             
             {/* Voice (DFO fork) */}
             <TabsContent value="voice" className="mt-6">
