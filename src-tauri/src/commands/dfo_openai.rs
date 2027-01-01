@@ -138,7 +138,7 @@ pub fn drain_sse(buf: &mut String) -> Vec<Sse> {
 /// DFO fork (12.31.26, DFO ask): sent first in every chat-model request.
 /// Without it Qwen 4 didn't know where it ran (it called itself "Claude on
 /// the web") and never used code blocks, so "put it in a text box" failed.
-pub const CHAT_RULES: &str = "You are a local AI model running on DFO's own computer, inside Opcode, a desktop chat app. Call him DFO. Your replies are shown as Markdown. Whenever DFO asks for a text box, a copy box, a code box, or anything he can copy and paste (a prompt, an email, a command, code), put that text inside a fenced code block (three backticks on their own line before and after) so Opcode shows it with a Copy button. Keep any explanation outside the block. When DFO's message names a file or folder on his computer, Opcode reads it for you and adds what it found under his message, starting with [Opcode read these paths...]: use that, and don't tell him you can't see it. PDFs, images and other non-text files arrive as names and sizes only. To read a file inside a folder, DFO pastes that file's full path in his next message: ask him for it, never offer to open it yourself. You can't open anything yourself (files, folders, web pages, programs). If he names a path and nothing was added, Opcode couldn't find it: say so in one line and ask him to check the path or paste the contents. Never use em dashes. Don't make up details; say when you don't know.";
+pub const CHAT_RULES: &str = "You are a local AI model running on DFO's own computer, inside Opcode, a desktop chat app. Call him DFO. Your replies are shown as Markdown. Whenever DFO asks for a text box, a copy box, a code box, or anything he can copy and paste (a prompt, an email, a command, code), put that text inside a fenced code block (three backticks on their own line before and after) so Opcode shows it with a Copy button. Keep any explanation outside the block. When DFO's message names a file or folder on his computer, Opcode reads it for you and adds what it found under his message, starting with [Opcode read these paths...]: use that, and don't tell him you can't see it. A PDF he names arrives as its text (layout and pictures lost); images and other non-text files arrive as names and sizes only, and folders list PDFs by name only. To read a file inside a folder Opcode already read, DFO names it in plain words ('the brief') or pastes its full path: tell him that, never offer to open it yourself. You can't open anything yourself (files, folders, web pages, programs). If he names a path and nothing was added, Opcode couldn't find it: say so in one line and ask him to check the path or paste the contents. Never use em dashes. Don't make up details; say when you don't know.";
 
 /// A turn as the model sees it: the text, plus anything Opcode read for it
 fn model_text(text: &str, attached: &str) -> String {
@@ -298,7 +298,13 @@ pub async fn run_turn(app: AppHandle, e: EngineEntry, mut chat: EngineChat, prom
     let started = std::time::Instant::now();
     // Paths in the prompt: Opcode reads them (read-only) for the model
     let p2 = prompt.clone();
-    let reading = tokio::task::spawn_blocking(move || super::dfo_path_reader::read_for_prompt(&p2)).await.unwrap_or_default();
+    let known: Vec<std::path::PathBuf> = chat.read_folders.iter().map(std::path::PathBuf::from).collect();
+    let reading = tokio::task::spawn_blocking(move || super::dfo_path_reader::read_for_prompt(&p2, &known)).await.unwrap_or_default();
+    for f in &reading.folders {
+        let f = f.display().to_string();
+        chat.read_folders.retain(|x| x != &f);
+        chat.read_folders.push(f); // newest last
+    }
     if !reading.note.is_empty() {
         emit(&app, &run_tag, &notice(&engine, "notice", &reading.note));
     }
@@ -404,7 +410,8 @@ mod tests {
         let prompt = std::env::var("OPCODE_TEST_PROMPT").expect("set OPCODE_TEST_PROMPT");
         let e = EngineEntry { id: "t".into(), name: "test".into(), base_url: url, ..Default::default() };
         let model = list_models(&e).await.expect("model list").first().cloned().expect("a model");
-        let r = super::super::dfo_path_reader::read_for_prompt(&prompt);
+        let known: Vec<std::path::PathBuf> = std::env::var("OPCODE_TEST_FOLDER").ok().map(|f| vec![f.into()]).unwrap_or_default();
+        let r = super::super::dfo_path_reader::read_for_prompt(&prompt, &known);
         println!("NOTE: {}\nATTACHED ({} chars):\n{}", r.note, r.attached.len(), r.attached.chars().take(1500).collect::<String>());
         let c = chats::new_chat("t", "C:/x", &model);
         let o = stream_chat(&e, &model, request_messages(&c, &prompt, &r.attached), Arc::new(Notify::new())).await;

@@ -17,6 +17,10 @@ const MAX_ENTRIES: usize = 300;
 const MAX_CHILDREN: usize = 25;
 /// Bytes read from one file before cutting
 const MAX_FILE_BYTES: usize = 400_000;
+/// PDFs bigger than this aren't opened
+const MAX_PDF_BYTES: u64 = 50 << 20;
+/// Files read by plain name ("the brief") in one message
+const MAX_BY_NAME: usize = 3;
 /// Folders listed but not opened
 const NO_DESCEND: &[&str] = &[".git", "node_modules", "target", "__pycache__", ".venv", "venv", ".next", "dist"];
 
@@ -129,9 +133,47 @@ fn read_folder(dir: &Path) -> Result<(String, String), String> {
     Ok((format!("folder, {} folders and {} files{}", dirs, files, types), body))
 }
 
+/// A PDF's text layer. pdf-extract can panic on odd files, so it is fenced.
+fn read_pdf(path: &Path, total: u64) -> Result<(String, String), String> {
+    let kind = format!("PDF, {}", size_label(total));
+    if total > MAX_PDF_BYTES {
+        return Ok((kind, format!("(Over {}, so Opcode didn't open it.)\n", size_label(MAX_PDF_BYTES))));
+    }
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let got = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(&bytes));
+    let text = match got {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => return Ok((kind, format!("(Opcode couldn't pull text out of this PDF: {})\n", e))),
+        Err(_) => return Ok((kind, "(Opcode couldn't pull text out of this PDF: the file tripped the reader.)\n".into())),
+    };
+    // Tidy: drop runs of blank lines the layout leaves behind
+    let mut body = String::new();
+    let mut blank = 0;
+    for line in text.lines() {
+        let l = line.trim_end();
+        if l.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        body.push_str(l);
+        body.push('\n');
+    }
+    if body.trim().is_empty() {
+        return Ok((kind, "(This PDF has no text layer: it's art or a scan, so only its name and size are known.)\n".into()));
+    }
+    Ok((format!("PDF, {}, text only (layout and pictures are lost)", size_label(total)), body))
+}
+
 /// A file as text, or a one-line note when it isn't text
 fn read_file(path: &Path) -> Result<(String, String), String> {
     let total = fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if ext_label(path) == ".pdf" {
+        return read_pdf(path, total);
+    }
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(|e| e.to_string())?
@@ -165,14 +207,79 @@ pub struct Reading {
     pub attached: String,
     /// One line for the chat: what was read
     pub note: String,
+    /// Folders read this time, so later messages can name their files
+    pub folders: Vec<PathBuf>,
 }
 
-/// Read every path the prompt names. Empty when it names none.
-pub fn read_for_prompt(prompt: &str) -> Reading {
-    let paths = find_paths(prompt);
+/// Words too common to pick out a file
+const COMMON: &[&str] = &[
+    "file", "files", "folder", "folders", "open", "read", "show", "tell", "give", "what", "whats", "that", "this",
+    "with", "from", "about", "summary", "summarize", "please", "there", "which", "have", "into", "just", "look",
+    "next", "line", "lines", "them", "those", "these", "each", "does", "like", "want", "would", "could", "should",
+    "make", "more", "some", "your", "know", "think", "here", "also", "then", "than", "when", "where", "thing",
+    "stuff", "text", "document", "page", "pages", "copy", "version",
+];
+
+/// Lowercase words of 4+ letters or digits (names split on spaces, _, -, .)
+fn words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+/// Files in folders read earlier in this chat that the prompt names in plain
+/// words. A full name or stem in the prompt counts; otherwise a word counts
+/// only if exactly one file's name has it ("brief" yes, "fire" no: several).
+pub fn named_files(prompt: &str, folders: &[PathBuf]) -> Vec<PathBuf> {
+    let low = prompt.to_lowercase();
+    let mut all: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
+    for dir in folders.iter().rev() {
+        let Ok(list) = entries(dir) else { continue };
+        for (name, _, _) in list {
+            let p = dir.join(&name);
+            if all.iter().any(|(q, _, _)| q == &p) {
+                continue;
+            }
+            let w = words(&name);
+            all.push((p, name, w));
+        }
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    // Whole names first
+    for (p, name, _) in &all {
+        let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if stem.chars().count() >= 4 && low.contains(&stem) && !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    // Then words that fit one file only
+    for w in words(prompt) {
+        if COMMON.contains(&w.as_str()) {
+            continue;
+        }
+        let hits: Vec<&PathBuf> = all.iter().filter(|(_, _, ws)| ws.contains(&w)).map(|(p, _, _)| p).collect();
+        if hits.len() == 1 && !out.contains(hits[0]) {
+            out.push(hits[0].clone());
+        }
+    }
+    out.truncate(MAX_BY_NAME);
+    out
+}
+
+/// Read every path the prompt names, and files it names from folders read
+/// earlier in this chat. Empty when it names none.
+pub fn read_for_prompt(prompt: &str, known_folders: &[PathBuf]) -> Reading {
+    let mut paths = find_paths(prompt);
+    for p in named_files(prompt, known_folders) {
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    }
     if paths.is_empty() {
         return Reading::default();
     }
+    let folders: Vec<PathBuf> = paths.iter().filter(|p| p.is_dir()).cloned().collect();
     let mut attached = String::from(
         "[Opcode read these paths from DFO's computer for you (read-only). Use them to answer. Nothing else on the computer was read.]\n",
     );
@@ -204,7 +311,7 @@ pub fn read_for_prompt(prompt: &str) -> Reading {
             break;
         }
     }
-    Reading { attached, note: format!("Opcode read {} for this message.", notes.join(", ")) }
+    Reading { attached, note: format!("Opcode read {} for this message.", notes.join(", ")), folders }
 }
 
 #[cfg(test)]
@@ -238,7 +345,8 @@ mod tests {
     fn reads_folders_and_files() {
         let root = fake_tree("read");
         let r = root.display().to_string();
-        let got = read_for_prompt(&format!("\"{}\" summary please", r));
+        let got = read_for_prompt(&format!("\"{}\" summary please", r), &[]);
+        assert_eq!(got.folders, vec![root.clone()]);
         assert!(got.attached.contains("folder, 2 folders and 2 files: 1 .png, 1 .txt"), "{}", got.attached);
         assert!(got.attached.contains("Cards\\  (2 items)"));
         assert!(got.attached.contains("    Set 1\\"));
@@ -246,11 +354,28 @@ mod tests {
         assert!(got.attached.contains("rules.txt  13 bytes"));
         assert!(got.note.starts_with("Opcode read ") && got.note.contains("Conan TCG"));
 
-        let f = read_for_prompt(&format!("{}\\rules.txt", r));
+        let f = read_for_prompt(&format!("{}\\rules.txt", r), &[]);
         assert!(f.attached.contains("Draw 5 cards."));
-        let b = read_for_prompt(&format!("{}\\art.png", r));
+        let b = read_for_prompt(&format!("{}\\art.png", r), &[]);
         assert!(b.attached.contains("Not a text file") && !b.attached.contains("PNG\u{0}"));
-        assert_eq!(read_for_prompt("hi there"), Reading::default());
+        assert_eq!(read_for_prompt("hi there", &[]), Reading::default());
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn names_files_from_folders_read_before() {
+        let root = fake_tree("names");
+        fs::write(root.join("Six Realms - Project Brief.md"), "The brief.").unwrap();
+        fs::write(root.join("Fire Deck Box.pdf"), b"x").unwrap();
+        fs::write(root.join("Fire Deck Ideas.md"), "ideas").unwrap();
+        let known = vec![root.clone()];
+        assert_eq!(named_files("give me 3 lines on the brief", &known), vec![root.join("Six Realms - Project Brief.md")]);
+        assert_eq!(named_files("open rules", &known), vec![root.join("rules.txt")]);
+        assert!(named_files("what about the fire deck?", &known).is_empty(), "fire and deck fit two files");
+        assert!(named_files("summarize this file please", &known).is_empty());
+        assert!(named_files("the brief", &[]).is_empty(), "no folder read yet");
+        let got = read_for_prompt("what does the brief say?", &known);
+        assert!(got.attached.contains("The brief.") && got.note.contains("Project Brief"));
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 }

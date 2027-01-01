@@ -54,6 +54,9 @@ pub struct EngineChat {
     pub agent_session_id: Option<String>,
     #[serde(default)]
     pub turns: Vec<Turn>,
+    /// Folders Opcode read for this chat, so later messages can name their files
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_folders: Vec<String>,
     /// The server's context window, last time it was read (llama-server `/props`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
