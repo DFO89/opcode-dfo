@@ -702,6 +702,30 @@ const FloatingPromptInputInner = (
     }
   }, [prompt, projectPath, isExpanded]);
 
+  // DFO fork (12.31.26): re-measure when the box's width changes. The height was
+  // only worked out on mount and on typing, so a chat that loaded before its
+  // layout settled (narrow, placeholder wrapped) stuck at full height.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || isExpanded || typeof ResizeObserver === "undefined") return;
+    let lastWidth = el.clientWidth;
+    const remeasure = () => {
+      el.style.height = "auto";
+      const h = Math.min(Math.max(el.scrollHeight, 48), 240);
+      el.style.height = `${h}px`;
+      setTextareaHeight(h);
+    };
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === lastWidth || el.clientWidth === 0) return;
+      lastWidth = el.clientWidth;
+      remeasure();
+    });
+    ro.observe(el);
+    remeasure();
+    document.fonts?.ready.then(() => remeasure()).catch(() => {});
+    return () => ro.disconnect();
+  }, [isExpanded]);
+
   // Set up Tauri drag-drop event listener
   useEffect(() => {
     // This effect runs only once on component mount to set up the listener.
