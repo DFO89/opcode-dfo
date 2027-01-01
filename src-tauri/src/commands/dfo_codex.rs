@@ -1230,6 +1230,31 @@ pub async fn codex_send(
         .to_string(),
     );
 
+    // DFO fork (12.31.26): `/rename <name>` renames the chat through Codex
+    // and never reaches the model (it used to, and Codex faked a rename)
+    if let Some(arg) = super::dfo_autotitle::rename_arg(&prompt) {
+        let (subtype, note) = match arg {
+            Ok(name) => match proc.request("thread/name/set", json!({ "threadId": tid, "name": name })).await {
+                Ok(_) => {
+                    if let Ok(mut set) = super::dfo_autotitle::handled().lock() {
+                        set.insert(format!("codex:{}", tid));
+                    }
+                    let _ = app.emit(
+                        super::dfo_autotitle::TITLE_CHANGED_EVENT,
+                        super::dfo_autotitle::TitleChanged { session_id: tid.clone(), title: name.clone() },
+                    );
+                    ("notice", format!("Renamed this chat to \"{}\".", name))
+                }
+                Err(e) => ("error", format!("Opcode couldn't rename this chat: {}", e)),
+            },
+            Err(msg) => ("error", msg.to_string()),
+        };
+        CodexProc::emit_lines(&app, &run_tag, &[system_notice(subtype, &note)]);
+        proc.run.lock().unwrap().run_tag = None;
+        let _ = app.emit(&format!("claude-complete:run:{}", run_tag), subtype == "notice");
+        return Ok(tid);
+    }
+
     // DFO fork (12.31.26): start the Perplexity bridge as DFO before the turn
     if wants_perplexity(&prompt) {
         let note = match perplexity_bridge(&app, "start").await {

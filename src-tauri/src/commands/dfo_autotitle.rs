@@ -110,6 +110,24 @@ async fn name_session(app: &AppHandle, path: &Path, session_id: &str) -> Result<
     Ok(())
 }
 
+/// DFO fork (12.31.26): `/rename <name>` for chats Claude Code doesn't run.
+/// In Codex and chat-model chats the words went to the model as a plain
+/// message; Codex even answered "Renamed to ..." without renaming anything.
+/// Opcode handles it instead. `None` = not a rename; `Some(Err)` = no name given.
+pub fn rename_arg(prompt: &str) -> Option<Result<String, &'static str>> {
+    let p = prompt.trim();
+    let rest = p.strip_prefix("/rename")?;
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return None; // "/renamefoo" is something else
+    }
+    let name = rest.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`').trim();
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Some(Err("Add the name after it, like: /rename My Chat Name"));
+    }
+    Some(Ok(cut(&name, 200)))
+}
+
 /// The chat's opening: first few user messages and the first reply.
 fn opening_text(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
@@ -364,6 +382,18 @@ mod tests {
         let t = "<system-reminder>noise</system-reminder>Hello <b>there</b> \
                  <command-name>/rename</command-name><command-args>Foo</command-args>";
         assert_eq!(clean_message(t), "Hello <b>there</b> /rename Foo");
+    }
+
+    #[test]
+    fn rename_command() {
+        assert_eq!(rename_arg("/rename Escalation Permission Test"), Some(Ok("Escalation Permission Test".into())));
+        assert_eq!(rename_arg("  /rename \"Arcanum Process: Validation Gate\"  "), Some(Ok("Arcanum Process: Validation Gate".into())));
+        assert_eq!(rename_arg("/rename   Two\n  lines"), Some(Ok("Two lines".into())));
+        assert!(matches!(rename_arg("/rename"), Some(Err(_))));
+        assert!(matches!(rename_arg("/rename   "), Some(Err(_))));
+        assert_eq!(rename_arg("/renamed it"), None);
+        assert_eq!(rename_arg("please /rename this"), None);
+        assert_eq!(rename_arg("hello"), None);
     }
 
     #[test]

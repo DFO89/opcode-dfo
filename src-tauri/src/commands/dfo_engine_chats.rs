@@ -312,6 +312,36 @@ pub async fn engine_send(
     };
     let engine = engine_tag(&engine_id);
 
+    // DFO fork (12.31.26): `/rename <name>` names the chat; the model never sees it
+    if let Some(arg) = super::dfo_autotitle::rename_arg(&prompt) {
+        let out = |v: Value| {
+            let _ = app.emit(&format!("claude-output:run:{}", run_tag), v.to_string());
+        };
+        out(json!({ "type": "system", "subtype": "init", "engine": engine, "session_id": chat.id,
+                    "model": chat.model, "cwd": project_path }));
+        let ok = match arg {
+            Ok(name) => {
+                chat.title = Some(name.clone());
+                if chat.project_path.is_empty() {
+                    chat.project_path = project_path.clone();
+                }
+                save(&app, &chat)?;
+                let _ = app.emit(
+                    super::dfo_autotitle::TITLE_CHANGED_EVENT,
+                    super::dfo_autotitle::TitleChanged { session_id: chat.id.clone(), title: name.clone() },
+                );
+                out(json!({ "type": "system", "subtype": "notice", "engine": engine, "result": format!("Renamed this chat to \"{}\".", name) }));
+                true
+            }
+            Err(msg) => {
+                out(json!({ "type": "system", "subtype": "error", "engine": engine, "result": msg }));
+                false
+            }
+        };
+        let _ = app.emit(&format!("claude-complete:run:{}", run_tag), ok);
+        return Ok(chat.id);
+    }
+
     match e.kind {
         Some(EngineKind::Openai) => {
             let model = super::dfo_openai::choose_model(&e, picked.as_deref().or(Some(chat.model.as_str()))).await?;
